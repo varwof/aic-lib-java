@@ -112,6 +112,13 @@ Signature algorithms (see `SigAlgorithms`):
 
 ML-DSA and Composite ML-DSA use BouncyCastle 1.87. Unsupported OIDs → `AicException`.
 
+Post-quantum signing and certificate policy use `AlgorithmPolicy`
+(`requirePQC`). With `requirePQC` set, `AicValidator` requires ML-DSA or
+Composite ML-DSA for the DA signature and certificate signatures/keys on the
+authorization path, and fails closed on classical-only inputs. Both
+components of a Composite ML-DSA signature are verified; unsupported
+algorithms fail closed.
+
 ## Certificates
 
 ```java

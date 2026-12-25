@@ -85,6 +85,18 @@ before signing.
 
 ## Algorithms
 
-`Jws` supports ES256, RS256, PS256, PS384, PS512 and EdDSA. RSA-PSS uses salt
-length equal to the digest. ES384/ES512 and RS384/RS512 are in the JOSE
-allowlist but intentionally not implemented (MAY-level).
+`Jws` supports ES256, RS256, PS256, PS384, PS512, EdDSA, Ed25519 and pure
+post-quantum `ML-DSA-44/65/87`. RSA-PSS uses salt length equal to the digest.
+ES384/ES512 and RS384/RS512 are in the JOSE allowlist but intentionally not
+implemented (MAY-level).
+
+Post-quantum JWS uses:
+- `alg`: `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87`;
+- AKP JWK keys with `kty:"AKP"`, `alg`, and raw public key in `pub`;
+- SHA-2/SHA-3 key-hash/binding algorithms, with `agent_key_binding` restricted
+  to explicit SHA-256;
+- `Validator.VerifyOptions.requirePQC` for fail-closed deployment policy
+  (outer and DA JWS must both be ML-DSA).
+
+Composite ML-DSA is X.509-only in this SDK; it is not enabled as a JOSE JWS
+algorithm in this revision.
