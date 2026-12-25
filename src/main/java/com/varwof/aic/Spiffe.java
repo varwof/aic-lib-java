@@ -31,6 +31,46 @@ public final class Spiffe {
         }
     }
 
+    /**
+     * Enforce the AIC -03 SPIFFE identifier mapping: when a certificate carries
+     * a SPIFFE ID, {@code agentId} is the final path segment of that ID. The
+     * legacy full-URI form is accepted only when it exactly equals the SAN URI.
+     */
+    public static void validateAgentIdMapping(String spiffeId, String agentId) {
+        if (spiffeId == null || spiffeId.isEmpty()) {
+            return;
+        }
+        if (agentId == null || agentId.isEmpty()) {
+            throw new AicException("spiffe: AIC.agentId is required when a SPIFFE SAN is present");
+        }
+        if (agentId.equals(spiffeId)) {
+            return;
+        }
+        URI u;
+        try {
+            u = new URI(spiffeId);
+        } catch (Exception ex) {
+            throw new AicException("spiffe: malformed SPIFFE ID \"" + spiffeId + "\"");
+        }
+        if (!SCHEME.equals(u.getScheme()) || u.getHost() == null || u.getHost().isEmpty()) {
+            throw new AicException("spiffe: malformed SPIFFE ID \"" + spiffeId + "\"");
+        }
+        String path = u.getPath();
+        if (path == null || path.isEmpty() || path.equals("/") || path.endsWith("/")) {
+            throw new AicException("spiffe: SPIFFE ID \"" + spiffeId + "\" has no final path segment");
+        }
+        String work = path.startsWith("/") ? path.substring(1) : path;
+        int slash = work.lastIndexOf('/');
+        String want = slash >= 0 ? work.substring(slash + 1) : work;
+        if (want.isEmpty()) {
+            throw new AicException("spiffe: SPIFFE ID \"" + spiffeId + "\" has no final path segment");
+        }
+        if (!want.equals(agentId)) {
+            throw new AicException("spiffe: AIC.agentId \"" + agentId
+                    + "\" does not match SAN SPIFFE ID \"" + spiffeId + "\" (want \"" + want + "\")");
+        }
+    }
+
     /** First SPIFFE URI in a certificate's SANs, or null. */
     public static String extractFromCert(java.security.cert.X509Certificate cert) {
         if (cert == null) {

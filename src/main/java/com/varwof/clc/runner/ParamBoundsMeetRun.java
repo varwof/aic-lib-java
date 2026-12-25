@@ -37,7 +37,7 @@ public final class ParamBoundsMeetRun {
         return ClcJson.sortKeysDump(canon(a)).equals(ClcJson.sortKeysDump(canon(b)));
     }
 
-    public static void main(String[] args) {
+    public static int run() {
         String path = Runner.corpusPath("CLC_PARAM_BOUNDS_MEET_VECTORS",
                 "/capability/data/_vectors/clc-v1/param-bounds-meet-vectors.json");
         List<Object> vectors = Runner.loadJsonArray(path);
@@ -76,6 +76,10 @@ public final class ParamBoundsMeetRun {
             }
         }
         System.out.println("Total: " + vectors.size() + " | Pass: " + pass + " | Fail: " + fail);
-        System.exit(fail > 0 ? 1 : 0);
+        return fail;
+    }
+
+    public static void main(String[] args) {
+        System.exit(run());
     }
 }

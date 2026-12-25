@@ -9,11 +9,12 @@
     <version>0.1.0</version>
     <packaging>jar</packaging>
 
-    <name>Varwof AIC SDK (Java)</name>
+    <name>Varwof AIC + CLC SDK (Java)</name>
     <description>
         Java implementation of the AI Agent Identity Certificate (AIC) family:
-        draft-wei-aic-identity-cert-00 (X.509 v3 AIC / PrincipalAuthorization
-        extensions) and draft-wei-aic-jwt-00 (AIC-JWT JSON Web Token profile).
+        draft-wei-aic-identity-cert (X.509 v3 AIC / PrincipalAuthorization
+        extensions), draft-wei-aic-jwt (AIC-JWT JSON Web Token profile) and
+        CLC-v1 capability-language core semantics.
         ASN.1/DER encoding, capability glob matching, validation pipeline,
         DelegationAuthorization signing/verification and cert construction are
         built on Bouncy Castle.
@@ -30,7 +31,7 @@
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>17</maven.compiler.release>
-        <bc.version>1.78.1</bc.version>
+        <bc.version>1.87</bc.version>
         <jackson.version>2.17.1</jackson.version>
         <junit.version>5.10.2</junit.version>
     </properties>

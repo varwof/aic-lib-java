@@ -6,6 +6,7 @@ import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.asn1.DEROctetString;
 
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Objects;
 
@@ -15,7 +16,8 @@ import java.util.Objects;
  *
  * <p>DER: {@code SEQUENCE { OCTET STRING keyHash,
  * [0] EXPLICIT AlgorithmIdentifier hashAlgo OPTIONAL }}.
- * When hashAlgo is absent, SHA-256 is the default.
+ * In this revision validation requires an explicit SHA-256 hashAlgo, matching
+ * Go {@code ValidateAgentKeyBinding}; the accessor keeps legacy defaulting.
  */
 public final class AgentKeyBinding {
     public final byte[] keyHash;
@@ -92,7 +94,7 @@ public final class AgentKeyBinding {
         if (!(o instanceof AgentKeyBinding that)) {
             return false;
         }
-        return Arrays.equals(keyHash, that.keyHash) && Objects.equals(hashAlgo, that.hashAlgo);
+        return MessageDigest.isEqual(keyHash, that.keyHash) && Objects.equals(hashAlgo, that.hashAlgo);
     }
 
     @Override

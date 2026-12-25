@@ -25,6 +25,19 @@ public final class JsonUtil {
         }
     }
 
+    /** True when raw is a JSON object or array container (bare scalars rejected). */
+    public static boolean isJsonContainer(byte[] raw) {
+        if (raw == null || raw.length == 0) {
+            return false;
+        }
+        try {
+            JsonNode node = MAPPER.readTree(raw);
+            return node != null && (node.isObject() || node.isArray());
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
     public static JsonNode parse(byte[] raw) {
         try {
             return MAPPER.readTree(raw);

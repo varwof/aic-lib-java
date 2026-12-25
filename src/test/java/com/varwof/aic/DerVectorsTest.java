@@ -9,6 +9,7 @@ import static com.varwof.aic.TestHex.decodeHex;
 import static com.varwof.aic.TestHex.encodeHex;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -218,6 +219,74 @@ class DerVectorsTest {
                 DelegationMode.AUTHORIZED, List.of(), 3600,
                 Instant.parse("2025-08-18T06:53:20Z"), nonce, binding);
         assertEquals(TBS_V2, encodeHex(tbs.encode()));
+    }
+
+    @Test
+    void daVersionMatrixMatchesGo() {
+        // Cross-language parity with Go types/da_v2_test.go: the version rules
+        // are byte/exception identical across register/types, clc-java and
+        // clc-dotnet (DA v2 upgrade keeps version 1 fully valid).
+        byte[] spki = java.util.Base64.getDecoder().decode(PRINCIPAL_SPKI_B64);
+        PrincipalUid pu = new PrincipalUid(0, "corp.com", "zhangsan", new byte[0], null);
+        byte[] nonce = new byte[]{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+                0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10};
+
+        // Version 0 normalizes to version 1 and encodes INTEGER 0 (Go default:1).
+        DelegationAuthTbs v0 = new DelegationAuthTbs(
+                0, "agent:x509-01", pu,
+                new Reason("DATA_ANALYSIS", "v0 normalizes to v1"),
+                List.of(new Capability("ca", "issue")),
+                DelegationMode.AUTHORIZED, List.of(), 3600,
+                Instant.parse("2025-08-18T06:53:20Z"), nonce, null);
+        DelegationAuthCrypto.validateDelegationAuthTbsVersion(v0);
+
+        // Version 1 must reject a present AgentKeyBinding.
+        DelegationAuthTbs v1Bad = new DelegationAuthTbs(
+                1, "agent:x509-01", pu,
+                new Reason("DATA_ANALYSIS", "v1 must reject binding"),
+                List.of(new Capability("ca", "issue")),
+                DelegationMode.AUTHORIZED, List.of(), 3600,
+                Instant.parse("2025-08-18T06:53:20Z"), nonce,
+                DelegationAuthCrypto.makeAgentKeyBinding(spki));
+        AicException e = assertThrows(AicException.class,
+                () -> DelegationAuthCrypto.validateDelegationAuthTbsVersion(v1Bad));
+        assertEquals("delegation_auth_tbs: version 1: agentKeyBinding must be absent", e.getMessage());
+
+        // Version 2 must require a present and valid AgentKeyBinding.
+        DelegationAuthTbs v2Missing = new DelegationAuthTbs(
+                2, "agent:x509-01", pu,
+                new Reason("DATA_ANALYSIS", "v2 requires binding"),
+                List.of(new Capability("ca", "issue")),
+                DelegationMode.AUTHORIZED, List.of(), 3600,
+                Instant.parse("2025-08-18T06:53:20Z"), nonce, null);
+        e = assertThrows(AicException.class,
+                () -> DelegationAuthCrypto.validateDelegationAuthTbsVersion(v2Missing));
+        assertEquals("delegation_auth_tbs: version 2: agentKeyBinding is required", e.getMessage());
+
+        // Version 2 with an invalid binding (wrong key-hash length) must throw.
+        AgentKeyBinding badLen = new AgentKeyBinding(new byte[7], new AlgorithmIdentifier(Oids.SHA256));
+        DelegationAuthTbs v2BadBinding = new DelegationAuthTbs(
+                2, "agent:x509-01", pu,
+                new Reason("DATA_ANALYSIS", "v2 rejects bad binding"),
+                List.of(new Capability("ca", "issue")),
+                DelegationMode.AUTHORIZED, List.of(), 3600,
+                Instant.parse("2025-08-18T06:53:20Z"), nonce, badLen);
+        e = assertThrows(AicException.class,
+                () -> DelegationAuthCrypto.validateDelegationAuthTbsVersion(v2BadBinding));
+        assertTrue(e.getMessage().startsWith("agent_key_binding: keyHash length 7: must be 32 ("),
+                e.getMessage());
+
+        // Any other version must be rejected.
+        DelegationAuthTbs v3 = new DelegationAuthTbs(
+                3, "agent:x509-01", pu,
+                new Reason("DATA_ANALYSIS", "version 3 unsupported"),
+                List.of(new Capability("ca", "issue")),
+                DelegationMode.AUTHORIZED, List.of(), 3600,
+                Instant.parse("2025-08-18T06:53:20Z"), nonce,
+                DelegationAuthCrypto.makeAgentKeyBinding(spki));
+        e = assertThrows(AicException.class,
+                () -> DelegationAuthCrypto.validateDelegationAuthTbsVersion(v3));
+        assertTrue(e.getMessage().contains("unsupported version 3"));
     }
 
     @Test

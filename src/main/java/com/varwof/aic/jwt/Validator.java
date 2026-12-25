@@ -54,6 +54,8 @@ public final class Validator {
         public KeyHash.PrincipalKeyMaterial principalMaterial; // optional credential bundle
         public Map<String, PublicKey> principalJwks;      // kid -> principal public key (online)
         public PublicKey presenterKey;                    // optional cnf proof-of-possession
+        public boolean allowUnconstrainedBearer;          // explicit opt-in when no presenter proof is supplied
+        public boolean requirePQC;                        // AIC -03 pqc-required: outer and DA must use ML-DSA
         public Claims.Capability requestCapability;       // capability required by this request
         public Constraints.RequestContext requestContext;
         public boolean constraintStrict;
@@ -124,6 +126,10 @@ public final class Validator {
         }
         // ---- Step 2: header checks ----
         checkHeader(hdr, TYP_OUTER);
+        if (opts.requirePQC && !isMlDsaJwsAlg(hdr.alg)) {
+            throw new AicException("step2: deployment policy requires ML-DSA; outer alg \""
+                    + hdr.alg + "\" rejected");
+        }
         PublicKey issuerKey = opts.issuerKeys == null ? null : opts.issuerKeys.get(hdr.kid);
         if (issuerKey == null) {
             throw new AicException("step2: unknown issuer kid \"" + hdr.kid + "\"");
@@ -261,6 +267,9 @@ public final class Validator {
             if (!thumb.equals(outer.cnf.jkt)) {
                 throw new AicException("cnf: presenter key does not match token cnf.jkt (token theft)");
             }
+        } else if (!opts.allowUnconstrainedBearer) {
+            throw new AicException("cnf proof-of-possession required: no presenter key/proof supplied "
+                    + "(set AllowUnconstrainedBearer only for explicitly configured unconstrained bearer mode)");
         }
 
         // ---- Decision (Go semantics) ----
@@ -372,11 +381,23 @@ public final class Validator {
     }
 
     /**
-     * Full -01 DA required claims check, matching Go checkDARequired.
+     * DA required claims check, matching Go checkDARequired, including the
+     * ver=3 agent_key_binding rules (ver=2 legacy must not carry it).
      */
     private static void checkDaRequired(Claims.DaClaims d) {
-        if (d.ver != 2) {
-            throw new AicException("DA ver must be 2");
+        switch (d.ver) {
+            case 2 -> {
+                if (d.agentKeyBinding != null) {
+                    throw new AicException("DA ver must be 3 to carry agent_key_binding");
+                }
+            }
+            case 3 -> {
+                if (d.agentKeyBinding == null) {
+                    throw new AicException("DA ver=3 requires agent_key_binding");
+                }
+                checkAgentKeyBinding(d.agentKeyBinding);
+            }
+            default -> throw new AicException("DA ver must be 3 (current) or 2 (legacy), got " + d.ver);
         }
         if (d.iss == null || d.iss.isEmpty() || d.iss.length() > 256) {
             throw new AicException("DA iss required, 1..256 chars");
@@ -448,6 +469,34 @@ public final class Validator {
         }
     }
 
+    /** Validate the da.ver=3 agent_key_binding object (SHA-256 only, 32 bytes). */
+    private static void checkAgentKeyBinding(Claims.AgentKeyBinding b) {
+        if (b.hashAlg == null || b.hashAlg.isEmpty()) {
+            throw new AicException("DA agent_key_binding.hash_alg required");
+        }
+        if (!"sha-256".equals(b.hashAlg)) {
+            throw new AicException("DA agent_key_binding.hash_alg \"" + b.hashAlg
+                    + "\" unsupported: this revision permits sha-256 only");
+        }
+        if (b.keyHash == null || b.keyHash.isEmpty()) {
+            throw new AicException("DA agent_key_binding.key_hash required");
+        }
+        byte[] raw;
+        try {
+            raw = Jws.b64uDecode(b.keyHash);
+        } catch (AicException ex) {
+            throw new AicException("DA agent_key_binding.key_hash: " + ex.getMessage());
+        }
+        if (raw.length != 32) {
+            throw new AicException("DA agent_key_binding.key_hash length " + raw.length
+                    + " does not match sha-256 output length 32");
+        }
+    }
+
+    private static boolean isMlDsaJwsAlg(String alg) {
+        return "ML-DSA-44".equals(alg) || "ML-DSA-65".equals(alg) || "ML-DSA-87".equals(alg);
+    }
+
     /** Validates a DA JWT in isolation: header, claims, signature, binding, nonce. */
     public static Claims.DaClaims validateDa(String daToken, VerifyOptions opts) {
         if (daToken.length() > MAX_TOKEN_SIZE) {
@@ -472,6 +521,10 @@ public final class Validator {
             throw new AicException("DA header malformed: " + ex.getMessage());
         }
         checkHeader(hdr, TYP_DA);
+        if (opts.requirePQC && !isMlDsaJwsAlg(hdr.alg)) {
+            throw new AicException("DA deployment policy requires ML-DSA; alg \""
+                    + hdr.alg + "\" rejected");
+        }
         Claims.DaClaims da;
         try {
             da = JwtJson.MAPPER.readValue(parts[1], Claims.DaClaims.class);
@@ -514,7 +567,7 @@ public final class Validator {
             throw new AicException("DA ts " + da.ts + " is stale (beyond requested_lifetime "
                     + da.requestedLifetime + ")");
         }
-        PublicKey pub = resolvePrincipalKey(da.principal, hdr.kid, opts);
+        PublicKey pub = resolvePrincipalKey(da.principal, hdr.kid, hdr.alg, opts);
         try {
             Jws.verifyCompact(daToken, hdr.alg, pub);
         } catch (AicException ex) {
@@ -522,7 +575,10 @@ public final class Validator {
         }
         String alg = da.principal.hashAlg;
         if (alg == null || alg.isEmpty()) {
-            alg = "sha-256";
+            throw new AicException("DA principal.hash_alg required");
+        }
+        if (!KeyHash.SUPPORTED_HASH_ALGS.containsKey(alg)) {
+            throw new AicException("unsupported DA principal.hash_alg \"" + alg + "\"");
         }
         String binding;
         try {
@@ -557,6 +613,24 @@ public final class Validator {
         if (opts.requireJtiNonceMatch && !outer.jti.equals(da.nonce)) {
             throw new AicException("outer jti does not match DA nonce");
         }
+        if (da.ver == 3) {
+            if (opts.presenterKey == null) {
+                throw new AicException("DA ver=3: agent_key_binding cannot be checked against cnf "
+                        + "without the presenter key");
+            }
+            if (da.agentKeyBinding == null) {
+                throw new AicException("DA ver=3: agent_key_binding is required");
+            }
+            String h;
+            try {
+                h = KeyHash.keyHashOf(opts.presenterKey, da.agentKeyBinding.hashAlg);
+            } catch (AicException ex) {
+                throw new AicException("agent_key_binding: " + ex.getMessage());
+            }
+            if (!h.equals(da.agentKeyBinding.keyHash)) {
+                throw new AicException("DA agent_key_binding does not match the presenter key");
+            }
+        }
         // outer.exp > da.exp rejected
         if (outer.exp > da.exp) {
             throw new AicException("outer exp " + outer.exp + " exceeds DA exp " + da.exp);
@@ -573,11 +647,15 @@ public final class Validator {
         return da;
     }
 
-    private static PublicKey resolvePrincipalKey(Claims.Principal p, String kid, VerifyOptions opts) {
+    private static PublicKey resolvePrincipalKey(Claims.Principal p, String kid, String headerAlg, VerifyOptions opts) {
         if (opts.principalMaterial != null) {
             if (kid != null && !kid.isEmpty() && opts.principalMaterial.jwk != null) {
                 KeyHash.Jwk j = opts.principalMaterial.jwk.get(kid);
                 if (j != null) {
+                    if ("AKP".equals(j.kty) && (j.alg == null || !j.alg.equals(headerAlg))) {
+                        throw new AicException("AKP JWK alg \"" + j.alg
+                                + "\" does not match header alg \"" + headerAlg + "\"");
+                    }
                     try {
                         return KeyHash.jwkToPublic(j);
                     } catch (AicException ex) {
@@ -691,6 +769,10 @@ public final class Validator {
         }
         if (maxDepth < 0 || maxDepth > 255) {
             throw new AicException("max_depth out of range");
+        }
+        if (chainDepth != 0) {
+            throw new AicException("chain_depth " + chainDepth
+                    + " not supported: this revision defines single-level delegation only");
         }
         if (chainDepth > maxDepth) {
             throw new AicException("chain_depth " + chainDepth + " exceeds max_depth " + maxDepth);

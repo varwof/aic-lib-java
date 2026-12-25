@@ -391,6 +391,35 @@ public final class ClcJson {
     private static final Pattern RAW_NUMBER_TOKEN =
             Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
 
+    /** §6.2 step 3 (rev CLC-1.16): the I-JSON integer bound, 2^53 - 1. */
+    private static final BigDecimal IJSON_MAX_INTEGER = new BigDecimal("9007199254740991");
+
+    /**
+     * Exact integer bound (I-JSON, RFC 7493 §2.2; rev CLC-1.16): an integer-valued
+     * number whose magnitude exceeds 2^53 - 1 has no exact binary64
+     * representation and its value is not preserved across implementations, so
+     * it is refused fail-closed instead of being rounded.
+     *
+     * <p>The bound is judged on the mathematical value of the <em>received
+     * token</em> (exact decimal via {@link BigDecimal}), never on a double
+     * parse: {@code 9007199254740993} rounds up to 2^53 in binary64, and
+     * {@code 9007199254740993.0} would launder the same integer through a
+     * fraction spelling.  Non-integer numbers are unaffected — step 1 already
+     * fixed their rounding deterministically across implementations.
+     */
+    public static boolean exceedsIJSONIntegerBound(String lit) {
+        BigDecimal v;
+        try {
+            v = new BigDecimal(lit);
+        } catch (NumberFormatException e) {
+            return false;   // not a well-formed literal; the shape check reports it
+        }
+        if (v.compareTo(IJSON_MAX_INTEGER) <= 0 && v.compareTo(IJSON_MAX_INTEGER.negate()) >= 0) {
+            return false;   // inside the bound
+        }
+        return v.stripTrailingZeros().scale() <= 0;   // integer-valued and over the bound
+    }
+
     /** Number of significant digits of a JSON number literal (Python dup). */
     public static int significantDigits(String lit) {
         String s = lit;
@@ -567,7 +596,7 @@ public final class ClcJson {
             st.badNumbers.add(lit);
             v = 0.0;
         }
-        if (!Double.isFinite(v) || significantDigits(lit) > 17) {
+        if (!Double.isFinite(v) || significantDigits(lit) > 17 || exceedsIJSONIntegerBound(lit)) {
             st.badNumbers.add(lit);
         }
         return new JNum(v, isInt);

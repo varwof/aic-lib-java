@@ -1,47 +1,27 @@
-# AIC SDK for Java — Documentation
+# AIC + CLC Java SDK
 
-Java implementation of the AIC (Authorization in Certificates) family,
-covering both RFC drafts. Ported from the Go reference implementation
-([`varwof/types`](../../types) / [`varwof/types/aicjwt`](../../types/aicjwt)).
+Java implementation of the **AIC** X.509/JWT profiles and the **CLC-v1**
+capability-language core. The Go repositories under `varwof` remain the
+reference implementation and cross-language vector source.
 
-## Profile coverage
+## Package coverage
 
-| Profile | Draft | Package | Docs |
-|---------|-------|---------|------|
+| Area | Specification | Package | Reference |
+|------|---------------|---------|-----------|
 | X.509 / ASN.1 | `draft-wei-aic-identity-cert` | `com.varwof.aic` + `com.varwof.aic.cert` | [cert-profile.md](cert-profile.md) |
 | JWT | `draft-wei-aic-jwt` | `com.varwof.aic.jwt` | [jwt-profile.md](jwt-profile.md) |
+| CLC-v1 | `CLC-1.20` | `com.varwof.clc` | — |
 | Cross-language | — | test suite | [conformance.md](conformance.md) |
 
 ## Core packages
 
-- `com.varwof.aic` — AIC model (`Aic`, `AicBuilder`), `PrincipalUid`,
-  `Capability`, `DelegationAuthTbs`, `DelegationAuthorization`,
-  `DelegationAuthCrypto` (sign/verify), `AicValidator` (spec constraints),
-  `PrincipalAuthorization`, capability matcher/rules, DER helpers.
-- `com.varwof.aic.cert` — X.509 certificate builders and extension
-  extraction (`AicCertificateBuilder`, `AicCertificates`).
-- `com.varwof.aic.jwt` — AIC-JWT: `Jws`, `Claims`, `CapMatch`, `Constraints`,
-  `KeyHash`, `Validator` (11-step pipeline), `NonceStore`.
+- `com.varwof.aic` — AIC extension model, validation, delegation authorization evidence, PQC/Composite algorithms.
+- `com.varwof.aic.cert` — X.509 certificate builders, CSR helpers, extension extraction.
+- `com.varwof.aic.jwt` — AIC-JWT claims, JWS, key bindings, JWK/JWKS export, validator.
+- `com.varwof.clc` — CLC-v1 decision/containment/constraint semantics and corpus runners.
 
-## Quick reference
+## Tests
 
-| Task | Entry point |
-|------|-------------|
-| Build an AIC value | `Aic.builder()… .build()` |
-| Encode / parse DER | `Aic.encode()` / `Aic.parse(byte[])` |
-| Spec validation | `AicValidator.validate(aic)` |
-| Sign a DA | `DelegationAuthCrypto.sign(tbs, privateKey)` |
-| Verify a DA | `DelegationAuthCrypto.verify(tbs, da, principalPubKey)` |
-| Issue principal/agent cert | `AicCertificateBuilder.buildPrincipalCert/buildAgentCert` |
-| Extract AIC from cert | `AicCertificates.parseAndValidateAic(cert)` |
-| Validate an AIC-JWT | `jwt.Validator.validate(token, opts)` |
-
-## Build & test
-
-```sh
-scripts/fetch-deps.sh
-scripts/build.sh        # 69/69 tests
-# or: mvn test
-```
-
-See [README.md](../README.md).
+`mvn test` currently reports **164 tests, 0 failures**. AIC tests cover DER
+vectors, JWS/JWT validation, PQC and Composite ML-DSA, certificate/CSR and JWK
+interop; CLC tests cover the conformance corpora and differential fuzz vectors.

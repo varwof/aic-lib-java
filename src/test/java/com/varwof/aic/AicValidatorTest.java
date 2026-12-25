@@ -131,6 +131,35 @@ class AicValidatorTest {
     }
 
     @Test
+    void capabilityParamsMustBeJsonContainer() {
+        Aic a = validAic();
+        for (String raw : new String[]{"123", "true", "\"x\"", "null"}) {
+            Aic bad = new Aic(a.version(), a.agentId(), a.principalUid(),
+                    List.of(new Capability("http", "GET:/api/v1/users",
+                            raw.getBytes(java.nio.charset.StandardCharsets.UTF_8))),
+                    a.delegationMode(), a.authorizationConstraints(),
+                    a.delegationAuthorization(), a.extensions());
+            assertThrows(AicException.class, () -> AicValidator.validate(bad), raw);
+        }
+        Aic ok = new Aic(a.version(), a.agentId(), a.principalUid(),
+                List.of(new Capability("http", "GET:/api/v1/users",
+                        "{\"max_rows\":10}".getBytes(java.nio.charset.StandardCharsets.UTF_8))),
+                a.delegationMode(), a.authorizationConstraints(),
+                a.delegationAuthorization(), a.extensions());
+        assertDoesNotThrow(() -> AicValidator.validate(ok));
+    }
+
+    @Test
+    void constraintParamsMustBeJsonContainer() {
+        Aic a = validAic();
+        Aic bad = new Aic(a.version(), a.agentId(), a.principalUid(), a.capabilities(), a.delegationMode(),
+                List.of(new Capability("varwof/constraint-v1", "x",
+                        "123".getBytes(java.nio.charset.StandardCharsets.UTF_8))),
+                a.delegationAuthorization(), a.extensions());
+        assertThrows(AicException.class, () -> AicValidator.validate(bad));
+    }
+
+    @Test
     void capabilitiesMustNotUseConstraintScheme() {
         Aic a = validAic();
         Aic bad = new Aic(a.version(), a.agentId(), a.principalUid(),

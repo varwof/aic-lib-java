@@ -6,8 +6,9 @@ import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.DEROctetString;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.Base64;
+import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Objects;
 
 /**
@@ -38,6 +39,26 @@ public final class PrincipalUid {
 
     public PrincipalUid(String realm, String identifier, byte[] keyHash, AlgorithmIdentifier hashAlgo) {
         this(1, realm, identifier, keyHash, hashAlgo);
+    }
+
+    /**
+     * Build a principal uid from a certificate using its SPKI hash. Ports Go
+     * {@code MakePrincipalUidFromCert}.
+     */
+    public static PrincipalUid fromCert(String realm, String identifier,
+            java.security.cert.X509Certificate cert) {
+        return fromCert(realm, identifier, cert, Oids.SHA256);
+    }
+
+    /** Build a principal uid with an explicit hash algorithm OID. */
+    public static PrincipalUid fromCert(String realm, String identifier,
+            java.security.cert.X509Certificate cert, ASN1ObjectIdentifier algo) {
+        if (cert == null) {
+            throw new AicException("principal_uid: nil certificate");
+        }
+        ASN1ObjectIdentifier oid = algo == null ? Oids.SHA256 : algo;
+        byte[] hash = KeyHashUtil.keyHashFromCert(oid, cert);
+        return new PrincipalUid(realm, identifier, hash, new AlgorithmIdentifier(oid));
     }
 
     /** Effective hash algorithm OID (absent defaults to SHA-256). */
@@ -72,7 +93,7 @@ public final class PrincipalUid {
 
     private static ASN1Primitive asn1Of(byte[] der) {
         try {
-            return ASN1Primitive.fromByteArray(der);
+            if (der.length > 10*1024*1024) throw new AicException("DER: too large"); return ASN1Primitive.fromByteArray(der);
         } catch (java.io.IOException ex) {
             throw new AicException("PrincipalUid: bad hashAlgo DER", ex);
         }
@@ -143,7 +164,7 @@ public final class PrincipalUid {
         return version == that.version
                 && realm.equals(that.realm)
                 && identifier.equals(that.identifier)
-                && Arrays.equals(keyHash, that.keyHash)
+                && MessageDigest.isEqual(keyHash, that.keyHash)
                 && Objects.equals(hashAlgo, that.hashAlgo);
     }
 

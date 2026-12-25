@@ -157,6 +157,31 @@ public final class Claims {
         }
     }
 
+    /**
+     * Convert an AIC-JWT capability to the canonical ASN.1-oriented capability.
+     * Ports Go {@code aicjwt.CapToPKI}.
+     */
+    public static com.varwof.aic.Capability capToPki(Capability c) {
+        byte[] params = (c.params == null || c.params.isNull())
+                ? null
+                : c.params.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return new com.varwof.aic.Capability(
+                c.scheme == null ? "" : c.scheme,
+                c.id == null ? "" : c.id, params);
+    }
+
+    /**
+     * Convert the canonical ASN.1-oriented capability to an AIC-JWT capability.
+     * Ports Go {@code aicjwt.PKIToCap}.
+     */
+    public static Capability pkiToCap(com.varwof.aic.Capability c) {
+        Capability out = new Capability(c.schemeId(), c.capabilityId());
+        if (c.parameters() != null && c.parameters().length > 0) {
+            out.params = JwtJson.parse(c.parameters());
+        }
+        return out;
+    }
+
     /** Extension mirrors the AIC extensions slot. */
     public static class Extension {
         public boolean critical;
@@ -243,7 +268,21 @@ public final class Claims {
         }
     }
 
-    /** Inner DA JWT payload, the JSON equivalent of DelegationAuthTBS (-01). */
+    /** da.ver=3 binding of the delegation authorization to the Agent's public key. */
+    public static class AgentKeyBinding {
+        public String hashAlg;
+        public String keyHash;
+
+        public AgentKeyBinding() {
+        }
+
+        public AgentKeyBinding(String hashAlg, String keyHash) {
+            this.hashAlg = hashAlg;
+            this.keyHash = keyHash;
+        }
+    }
+
+    /** Inner DA JWT payload, the JSON equivalent of DelegationAuthTBS. */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     public static class DaClaims {
         public int ver;
@@ -262,6 +301,8 @@ public final class Claims {
         public int requestedLifetime;
         public long ts;
         public String nonce;
+        /** Required for ver=3 and forbidden for legacy ver=2. */
+        public AgentKeyBinding agentKeyBinding;
 
         public DaClaims() {
         }

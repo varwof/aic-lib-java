@@ -18,7 +18,7 @@ public final class ResolveRun {
 
     private static String asStr(Object o) { return o instanceof String ? (String) o : ""; }
 
-    public static void main(String[] args) {
+    public static int run() {
         String path = Runner.corpusPath("CLC_RESOLVE_VECTORS",
                 "/capability/data/_vectors/clc-v1/resolve-vectors.json");
         List<Object> vectors = Runner.loadJsonArray(path);
@@ -40,8 +40,6 @@ public final class ResolveRun {
                 if (got.get("unresolved") instanceof List) for (Object x : (List<?>) got.get("unresolved")) gotU.add(asStr(x));
                 List<String> wantU = new ArrayList<>();
                 if (expect.get("unresolved") instanceof List) for (Object x : (List<?>) expect.get("unresolved")) wantU.add(asStr(x));
-                gotU.sort(null);
-                wantU.sort(null);
                 ok = gotU.equals(wantU);
             }
             if (ok) pass++;
@@ -53,6 +51,10 @@ public final class ResolveRun {
             }
         }
         System.out.println("Total: " + vectors.size() + " | Pass: " + pass + " | Fail: " + fail);
-        System.exit(fail > 0 ? 1 : 0);
+        return fail;
+    }
+
+    public static void main(String[] args) {
+        System.exit(run());
     }
 }

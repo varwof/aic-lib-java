@@ -28,6 +28,9 @@ import java.time.format.DateTimeFormatter;
  * methods on the model classes, not raw BC calls, to stay interoperable.
  */
 public final class Der {
+    private static final int MAX_DER_BYTES = 10 * 1024 * 1024;
+    private static final int MAX_DER_NESTING = 1000;
+
     private Der() {
     }
 
@@ -66,6 +69,15 @@ public final class Der {
             throw new AicException("GeneralizedTime: unparsable timestamp", ex);
         }
     }
+
+    private static byte[] readBounded(byte[] data) {
+        if (data.length > MAX_DER_BYTES) {
+            throw new AicException("DER: too large: " + data.length + " > " + MAX_DER_BYTES);
+        }
+        // 仅用于解析时的嵌套深度限制交由BC处理，但长度已限制
+        return data;
+    }
+
 
     /** Safely read an optional [[[tag]]] EXPLICIT wrapper from a sequence element. */
     public static ASN1Encodable getExplicit(ASN1Sequence seq, int index) {

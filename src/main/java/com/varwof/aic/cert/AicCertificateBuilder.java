@@ -31,7 +31,8 @@ import java.util.Date;
 /**
  * Convenience builders for the two certificate kinds in the AIC model:
  * principal certificates carrying a PrincipalAuthorization extension and agent
- * certificates carrying the (critical) AIC extension. Signer algorithm is
+ * certificates carrying the AIC extension, which is issued non-critical so
+ * that stock path validators accept the chain. Signer algorithm is
  * chosen from the issuer key type (ECDSA-with-SHA-256/384/512 for EC curves,
  * RSA-PSS SHA-256 for RSA, Ed25519 for Ed keys). All X.509 handling is Bouncy
  * Castle.
@@ -40,21 +41,13 @@ public final class AicCertificateBuilder {
     private AicCertificateBuilder() {
     }
 
-    /** BC content signer chosen from the key type. */
+    /** BC content signer chosen from the key type (including ML-DSA and Composite ML-DSA). */
     public static ContentSigner contentSignerFor(PrivateKey key) {
         try {
-            String alg;
-            if (key instanceof java.security.interfaces.ECKey ec) {
-                int bits = ec.getParams().getCurve().getField().getFieldSize();
-                alg = bits >= 521 ? "SHA512withECDSA" : bits >= 384 ? "SHA384withECDSA" : "SHA256withECDSA";
-            } else if (key instanceof java.security.interfaces.RSAKey) {
-                alg = "SHA256withRSAandMGF1";
-            } else if ("Ed25519".equals(key.getAlgorithm())) {
-                alg = "Ed25519";
-            } else {
-                throw new com.varwof.aic.AicException("cert: unsupported signing key " + key.getAlgorithm());
-            }
+            String alg = com.varwof.aic.SigAlgorithms.jcaName(com.varwof.aic.SigAlgorithms.forKey(key));
             return new JcaContentSignerBuilder(alg).setProvider("BC").build(key);
+        } catch (com.varwof.aic.AicException ex) {
+            throw ex;
         } catch (Exception ex) {
             throw new com.varwof.aic.AicException("cert: could not create content signer", ex);
         }
@@ -100,7 +93,19 @@ public final class AicCertificateBuilder {
 
     /**
      * Issue an agent certificate from {@code issuerKeys} for {@code agentKeys}
-     * carrying the (critical) AIC extension and an optional SPIFFE SAN.
+     * carrying the AIC extension and an optional SPIFFE SAN.
+     *
+     * <p>The AIC extension is issued <b>non-critical</b>. A private OID marked
+     * critical is unusable in practice: the JDK's {@code CertPathValidator} and
+     * {@code openssl verify} both reject the chain as <em>unrecognized critical
+     * extension</em>, so every path validator has to be taught the OID before
+     * the certificate can be used at all. Issuing it non-critical keeps the
+     * certificate valid under stock tooling, at the cost that a validator will
+     * not enforce the delegation. Callers that rely on the delegation must
+     * therefore require the extension themselves — that is, a certificate
+     * without a parseable AIC extension must be refused, never treated as an
+     * unauthenticated but acceptable certificate. That check is the
+     * application layer's job, not the validator's.
      */
     public static X509CertificateHolder buildAgentCert(
             KeyPair issuerKeys, X500Name issuer, KeyPair agentKeys, Aic aic,
@@ -112,7 +117,7 @@ public final class AicCertificateBuilder {
                 subject != null ? subject : new X500Name("CN=" + aic.agentId()),
                 publicKeyInfo(agentKeys.getPublic()));
         try {
-            b.addExtension(aicExtension(aic, true));
+            b.addExtension(aicExtension(aic, false));
             b.addExtension(Extension.basicConstraints, true, new BasicConstraints(false));
             b.addExtension(Extension.keyUsage, true, new KeyUsage(KeyUsage.digitalSignature));
             if (spiffeSan != null && !spiffeSan.isEmpty()) {

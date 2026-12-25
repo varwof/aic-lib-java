@@ -2,7 +2,11 @@ package com.varwof.aic.jwt;
 
 import com.varwof.aic.AicException;
 import com.varwof.aic.HashAlgorithms;
+import com.varwof.aic.KeyHashUtil;
 import com.varwof.aic.Oids;
+import com.varwof.aic.SigAlgorithms;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.DERBitString;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.jce.ECNamedCurveTable;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
@@ -33,11 +37,13 @@ public final class KeyHash {
         }
     }
 
-    /** hash_alg values implemented here. sha3-* and sm3 are not implemented. */
+    /** hash_alg values implemented here (SHA-2/SHA-3 family plus jkt). */
     public static final Map<String, Integer> SUPPORTED_HASH_ALGS = Map.of(
-            "sha-256", 32, "sha-384", 48, "sha-512", 64, "jkt", 32);
+            "sha-256", 32, "sha-384", 48, "sha-512", 64,
+            "sha3-256", 32, "sha3-384", 48, "sha3-512", 64, "jkt", 32);
 
-    /** Minimal RFC 7517 public JWK supporting EC, RSA and OKP. */
+    /** RFC 7517 public JWK supporting EC, RSA and OKP, with optional key-set metadata. */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
     public static final class Jwk {
         public String kty;
         public String crv;
@@ -45,6 +51,13 @@ public final class KeyHash {
         public String y;
         public String n;
         public String e;
+        public String alg;
+        public String pub;
+        public String priv;
+        public String kid;
+        public String use;
+        public java.util.List<String> x5c;
+        public String x5t;
 
         public Jwk() {
         }
@@ -68,6 +81,12 @@ public final class KeyHash {
                 return Jws.b64uEncode(HashAlgorithms.keyHashFromSpki(Oids.SHA384, spkiDer));
             case "sha-512":
                 return Jws.b64uEncode(HashAlgorithms.keyHashFromSpki(Oids.SHA512, spkiDer));
+            case "sha3-256":
+                return Jws.b64uEncode(HashAlgorithms.keyHashFromSpki(Oids.SHA3_256, spkiDer));
+            case "sha3-384":
+                return Jws.b64uEncode(HashAlgorithms.keyHashFromSpki(Oids.SHA3_384, spkiDer));
+            case "sha3-512":
+                return Jws.b64uEncode(HashAlgorithms.keyHashFromSpki(Oids.SHA3_512, spkiDer));
             default:
                 throw new AicException("unsupported SPKI hash algorithm \"" + hashAlg + "\"");
         }
@@ -78,7 +97,7 @@ public final class KeyHash {
         return spkiHash(pub.getEncoded(), hashAlg);
     }
 
-    /** RFC 7638 JWK thumbprint for EC, RSA and OKP keys. */
+    /** RFC 7638 JWK thumbprint for EC, RSA, OKP and AKP keys. */
     public static String jwkThumbprint(Jwk j) {
         String canon;
         switch (j.kty) {
@@ -91,6 +110,12 @@ public final class KeyHash {
             case "OKP":
                 canon = "{\"crv\":\"" + j.crv + "\",\"kty\":\"OKP\",\"x\":\"" + j.x + "\"}";
                 break;
+            case "AKP":
+                if (j.alg == null || j.alg.isEmpty() || j.pub == null || j.pub.isEmpty()) {
+                    throw new AicException("AKP JWK requires alg and pub for thumbprint");
+                }
+                canon = "{\"alg\":\"" + j.alg + "\",\"kty\":\"AKP\",\"pub\":\"" + j.pub + "\"}";
+                break;
             default:
                 throw new AicException("unsupported kty \"" + j.kty + "\"");
         }
@@ -102,8 +127,52 @@ public final class KeyHash {
         }
     }
 
+    private static void requirePqcParamsAbsent(SubjectPublicKeyInfo spki) {
+        ASN1ObjectIdentifier oid = spki.getAlgorithm().getAlgorithm();
+        if (SigAlgorithms.requiresAbsentParameters(oid) && spki.getAlgorithm().getParameters() != null) {
+            throw new AicException(oid.getId() + " SubjectPublicKeyInfo AlgorithmIdentifier parameters must be absent");
+        }
+    }
+
+    private static ASN1ObjectIdentifier mldsaOidForName(String name) {
+        if ("ML-DSA-44".equals(name)) {
+            return Oids.MLDSA44;
+        }
+        if ("ML-DSA-65".equals(name)) {
+            return Oids.MLDSA65;
+        }
+        if ("ML-DSA-87".equals(name)) {
+            return Oids.MLDSA87;
+        }
+        return null;
+    }
+
+    private static int mldsaPublicKeyLength(String name) {
+        switch (name) {
+            case "ML-DSA-44":
+                return 1312;
+            case "ML-DSA-65":
+                return 1952;
+            case "ML-DSA-87":
+                return 2592;
+            default:
+                throw new AicException("unsupported ML-DSA parameter set \"" + name + "\"");
+        }
+    }
+
     /** Converts a public key to a minimal JWK. */
     public static Jwk publicKeyToJwk(PublicKey pub) {
+        try {
+            byte[] spkiDer = pub.getEncoded();
+            if (spkiDer != null) {
+                Jwk jwk = publicKeyToJwk(spkiDer);
+                if (jwk != null) {
+                    return jwk;
+                }
+            }
+        } catch (Exception ex) {
+            // fall through to the classical key checks below
+        }
         if (pub instanceof ECPublicKey) {
             ECPublicKey k = (ECPublicKey) pub;
             int bits = curveBits(k);
@@ -132,16 +201,44 @@ public final class KeyHash {
                     Jws.b64uEncode(toMinimal(k.getModulus())),
                     Jws.b64uEncode(toMinimal(k.getPublicExponent())));
         }
+        throw new AicException("unsupported public key type " + pub.getClass().getName());
+    }
+
+    /** Converts a DER SubjectPublicKeyInfo to a minimal JWK (ML-DSA AKP or Ed25519 OKP), or null. */
+    public static Jwk publicKeyToJwk(byte[] spkiDer) {
         try {
-            SubjectPublicKeyInfo spki = SubjectPublicKeyInfo.getInstance(pub.getEncoded());
-            if (Oids.ED25519.equals(spki.getAlgorithm().getAlgorithm())) {
+            SubjectPublicKeyInfo spki = SubjectPublicKeyInfo.getInstance(spkiDer);
+            requirePqcParamsAbsent(spki);
+            ASN1ObjectIdentifier oid = spki.getAlgorithm().getAlgorithm();
+            if (Oids.MLDSA44.equals(oid) || Oids.MLDSA65.equals(oid) || Oids.MLDSA87.equals(oid)) {
+                String name = SigAlgorithms.jcaName(oid);
+                byte[] raw = spki.getPublicKeyData().getBytes();
+                if (raw.length != mldsaPublicKeyLength(name)) {
+                    throw new AicException("ML-DSA public key length " + raw.length + " invalid for " + name);
+                }
+                Jwk jwk = new Jwk("AKP", null, null, null, null, null);
+                jwk.alg = name;
+                jwk.pub = Jws.b64uEncode(raw);
+                return jwk;
+            }
+            if (SigAlgorithms.isComposite(oid)) {
+                String name = SigAlgorithms.jcaName(oid);
+                byte[] raw = spki.getPublicKeyData().getBytes();
+                Jwk jwk = new Jwk("AKP", null, null, null, null, null);
+                jwk.alg = name;
+                jwk.pub = Jws.b64uEncode(raw);
+                return jwk;
+            }
+            if (Oids.ED25519.equals(oid)) {
                 byte[] raw = spki.getPublicKeyData().getBytes();
                 return new Jwk("OKP", "Ed25519", Jws.b64uEncode(raw), null, null, null);
             }
+        } catch (AicException ex) {
+            throw ex;
         } catch (Exception ex) {
-            // fall through below
+            throw new AicException("cannot inspect public key: " + ex.getMessage());
         }
-        throw new AicException("unsupported public key type " + pub.getClass().getName());
+        return null;
     }
 
     /** Converts a minimal JWK back to a public key. */
@@ -193,6 +290,39 @@ public final class KeyHash {
                                     new org.bouncycastle.asn1.DERBitString(xb));
                     KeyFactory kf = KeyFactory.getInstance("X.509");
                     return kf.generatePublic(new java.security.spec.X509EncodedKeySpec(spki.getEncoded()));
+                }
+                case "AKP": {
+                    if (j.alg == null || j.alg.isEmpty()) {
+                        throw new AicException("AKP JWK requires alg");
+                    }
+                    if (j.pub == null || j.pub.isEmpty()) {
+                        throw new AicException("AKP JWK requires pub");
+                    }
+                    if (j.priv != null && !j.priv.isEmpty()) {
+                        throw new AicException("AKP JWK with priv is not a public key");
+                    }
+                    ASN1ObjectIdentifier oid = mldsaOidForName(j.alg);
+                    if (oid == null) {
+                        oid = SigAlgorithms.oidForName(j.alg);
+                        if (oid == null || !SigAlgorithms.isComposite(oid)) {
+                            throw new AicException("unsupported AKP alg \"" + j.alg + "\"");
+                        }
+                        byte[] raw = Jws.b64uDecode(j.pub);
+                        SubjectPublicKeyInfo spki = new SubjectPublicKeyInfo(
+                                new org.bouncycastle.asn1.x509.AlgorithmIdentifier(oid),
+                                new DERBitString(raw));
+                        return KeyFactory.getInstance(j.alg, "BC")
+                                .generatePublic(new java.security.spec.X509EncodedKeySpec(spki.getEncoded()));
+                    }
+                    byte[] raw = Jws.b64uDecode(j.pub);
+                    if (raw.length != mldsaPublicKeyLength(j.alg)) {
+                        throw new AicException("AKP pub length " + raw.length + " invalid for " + j.alg);
+                    }
+                    SubjectPublicKeyInfo spki = new SubjectPublicKeyInfo(
+                            new org.bouncycastle.asn1.x509.AlgorithmIdentifier(oid),
+                            new DERBitString(raw));
+                    return KeyFactory.getInstance(j.alg, "BC")
+                            .generatePublic(new java.security.spec.X509EncodedKeySpec(spki.getEncoded()));
                 }
                 default:
                     throw new AicException("unsupported kty \"" + j.kty + "\"");
@@ -250,9 +380,16 @@ public final class KeyHash {
             if (x5c != null) {
                 for (java.security.cert.X509Certificate cert : x5c) {
                     try {
-                        byte[] spki = cert.getPublicKey().getEncoded();
+                        byte[] spki = KeyHashUtil.spkiDer(cert);
                         if (spkiHash(spki, alg).equals(p.keyHash)) {
-                            return cert.getPublicKey();
+                            try {
+                                return cert.getPublicKey();
+                            } catch (Exception ex) {
+                                PublicKey pub = publicKeyFromSpki(spki);
+                                if (pub != null) {
+                                    return pub;
+                                }
+                            }
                         }
                     } catch (AicException ex) {
                         continue;
@@ -261,6 +398,38 @@ public final class KeyHash {
             }
             throw new AicException("no certificate matches key_hash " + p.keyHash);
         }
+    }
+
+    /** Parses a DER SubjectPublicKeyInfo into a JCA public key when possible. */
+    public static PublicKey publicKeyFromSpki(byte[] spkiDer) {
+        try {
+            SubjectPublicKeyInfo spki = SubjectPublicKeyInfo.getInstance(spkiDer);
+            requirePqcParamsAbsent(spki);
+            ASN1ObjectIdentifier oid = spki.getAlgorithm().getAlgorithm();
+            if (Oids.MLDSA44.equals(oid) || Oids.MLDSA65.equals(oid) || Oids.MLDSA87.equals(oid)) {
+                return KeyFactory.getInstance(SigAlgorithms.jcaName(oid), "BC")
+                        .generatePublic(new java.security.spec.X509EncodedKeySpec(spkiDer));
+            }
+            if (SigAlgorithms.isComposite(oid)) {
+                return KeyFactory.getInstance(SigAlgorithms.jcaName(oid), "BC")
+                        .generatePublic(new java.security.spec.X509EncodedKeySpec(spkiDer));
+            }
+            if (Oids.ED25519.equals(oid)) {
+                return KeyFactory.getInstance("Ed25519", "BC")
+                        .generatePublic(new java.security.spec.X509EncodedKeySpec(spkiDer));
+            }
+            if (oid.getId().equals("1.2.840.10045.2.1")) {
+                return KeyFactory.getInstance("EC", "BC")
+                        .generatePublic(new java.security.spec.X509EncodedKeySpec(spkiDer));
+            }
+            if (oid.getId().equals("1.2.840.113549.1.1.1")) {
+                return KeyFactory.getInstance("RSA", "BC")
+                        .generatePublic(new java.security.spec.X509EncodedKeySpec(spkiDer));
+            }
+        } catch (Exception ex) {
+            return null;
+        }
+        return null;
     }
 
     /** Decodes a JWK JSON object. */

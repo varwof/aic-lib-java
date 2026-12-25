@@ -132,6 +132,14 @@ public final class JwtJson {
     }
 
     /**
+     * Semantic equality of two raw JSON documents. Ports Go
+     * {@code aicjwt.JSONRawEqual}; numbers keep their JSON representation.
+     */
+    public static boolean jsonRawEqual(String a, String b) {
+        return parse(a).equals(parse(b));
+    }
+
+    /**
      * Numeric-bounded delegate for {@code ParamsWithinGrant}: agent values must
      * stay within grant values (agent &lt;= grant for numbers), non-numeric
      * values must be equal, arrays must be subsets, objects recurse.

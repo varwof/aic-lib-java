@@ -98,7 +98,7 @@ public record PrincipalAuthorization(
 
     public static PrincipalAuthorization parse(byte[] derBytes) {
         try {
-            return decode(ASN1Primitive.fromByteArray(derBytes));
+            if (derBytes.length > 10*1024*1024) throw new AicException("DER: too large"); return decode(ASN1Primitive.fromByteArray(derBytes));
         } catch (java.io.IOException ex) {
             throw new AicException("PrincipalAuthorization: bad DER", ex);
         }
@@ -106,7 +106,7 @@ public record PrincipalAuthorization(
 
     private static ASN1Primitive asn1Of(byte[] der) {
         try {
-            return ASN1Primitive.fromByteArray(der);
+            if (der.length > 10*1024*1024) throw new AicException("DER: too large"); return ASN1Primitive.fromByteArray(der);
         } catch (java.io.IOException ex) {
             throw new AicException("PrincipalAuthorization: bad nested DER", ex);
         }

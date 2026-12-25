@@ -38,11 +38,25 @@ public final class Clc {
         }
     }
 
-    public static final String CLC_REVISION = "CLC-1.15";
+    public static final String CLC_REVISION = "CLC-1.20";
     public static final int MAX_PARAMS_SERIALIZED_BYTES = 512;
     public static final int MAX_PARAMS_NESTING = 32;
 
     private static final Pattern SCHEME_RE = Pattern.compile("[A-Za-z0-9-]+/[A-Za-z0-9-]+-v[0-9]+");
+
+    /**
+     * §7.1 collation: normalized strings compare octet by octet over their UTF-8
+     * encodings, identical in every implementation.  This is deliberately NOT
+     * String.compareTo, which orders UTF-16 code units and would place an astral
+     * character (U+1F600, surrogate pair D83D DE00) before U+E000-U+FFFF.
+     * Distinct from the §3.2.3 canonical-JSON key order, which is RFC 8785 and
+     * therefore does use UTF-16 code-unit order.
+     */
+    public static final java.util.Comparator<Object> UTF8_ORDER = (a, b) -> {
+        byte[] x = String.valueOf(a).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] y = String.valueOf(b).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return java.util.Arrays.compareUnsigned(x, y);
+    };
 
     // ------------------------------------------------------------------
     // Capability ID validation (§2)
@@ -64,6 +78,10 @@ public final class Clc {
             if (p.contains("*")) {
                 if (!p.equals("*")) throw new ClcJson.UnsupportedWildcard("unsupported_wildcard");
                 if (i != parts.length - 1) throw new ClcJson.UnsupportedWildcard("unsupported_wildcard");
+                // §3 (clc-1.20): a trailing * needs a non-empty action before
+                // it. A bare scheme:* names no class and is a forbidden shape,
+                // not a namespace comparison (entail-007/-008).
+                if (parts.length < 3) throw new ClcJson.UnsupportedWildcard("unsupported_wildcard");
             }
         }
 
@@ -82,6 +100,61 @@ public final class Clc {
             for (Object v : ((Map<?, ?>) value).values()) rejectNonFinite(v);
         } else if (value instanceof List) {
             for (Object v : (List<?>) value) rejectNonFinite(v);
+        }
+    }
+
+    /**
+     * §6.2 step 3 (rev CLC-1.16): the I-JSON integer bound, 2^53 - 1.  A JSON
+     * integer beyond it has no exact binary64 representation, so it is refused
+     * fail-closed rather than rounded ([RFC7493] §2.2).
+     */
+    private static final long IJSON_MAX_INTEGER = 9007199254740991L;
+
+    /**
+     * The same bound on the decoded entry (§6.2 step 6), over every host numeric
+     * carrier the engine accepts (§6.2 step 9).  A decoded value has already lost
+     * the original token text, so what remains is judged as it arrives: an
+     * integer-valued carrier whose magnitude exceeds the bound is refused, and a
+     * boolean is not a carrier at all ({@link Boolean} is not a {@link Number}).
+     *
+     * <p>Note the asymmetry with the raw entry: a genuinely non-integer literal
+     * such as {@code 4503599627370495.5} is accepted there, because step 1 fixed
+     * its rounding deterministically.  Here {@code 1e300} arrives as an
+     * integer-valued {@code double} and is refused — matching Go, Python and
+     * TypeScript, which judge the decoded carrier the same way.
+     */
+    private static void rejectIJSONIntegerOverBound(Object value) {
+        if (value instanceof ClcJson.JNum) {
+            double d = ((ClcJson.JNum) value).v;
+            if (Double.isFinite(d) && d == Math.rint(d) && Math.abs(d) > IJSON_MAX_INTEGER) {
+                throw new ClcJson.InvalidParamsNumber("invalid_params_number");
+            }
+        } else if (value instanceof java.math.BigInteger) {
+            if (((java.math.BigInteger) value).abs()
+                    .compareTo(java.math.BigInteger.valueOf(IJSON_MAX_INTEGER)) > 0) {
+                throw new ClcJson.InvalidParamsNumber("invalid_params_number");
+            }
+        } else if (value instanceof java.math.BigDecimal) {
+            java.math.BigDecimal b = ((java.math.BigDecimal) value).stripTrailingZeros();
+            if (b.scale() <= 0
+                    && b.abs().compareTo(java.math.BigDecimal.valueOf(IJSON_MAX_INTEGER)) > 0) {
+                throw new ClcJson.InvalidParamsNumber("invalid_params_number");
+            }
+        } else if (value instanceof Double || value instanceof Float
+                || value instanceof Long || value instanceof Integer
+                || value instanceof Short || value instanceof Byte) {
+            if (value instanceof Double || value instanceof Float) {
+                double d = ((Number) value).doubleValue();
+                if (Double.isFinite(d) && d == Math.rint(d) && Math.abs(d) > IJSON_MAX_INTEGER) {
+                    throw new ClcJson.InvalidParamsNumber("invalid_params_number");
+                }
+            } else if (Math.abs(((Number) value).longValue()) > IJSON_MAX_INTEGER) {
+                throw new ClcJson.InvalidParamsNumber("invalid_params_number");
+            }
+        } else if (value instanceof Map) {
+            for (Object v : ((Map<?, ?>) value).values()) rejectIJSONIntegerOverBound(v);
+        } else if (value instanceof List) {
+            for (Object item : (List<?>) value) rejectIJSONIntegerOverBound(item);
         }
     }
 
@@ -108,30 +181,81 @@ public final class Clc {
         }
     }
 
-    public static void validateParams(Object params) {
-        if (params == null) return;
-        if (!(params instanceof Map)) {
-            throw new ClcJson.InvalidParamsNumber("invalid_params_number");
+/**
+     * §6.2 step 9 (rev CLC-1.16): host numeric carriers normalize to JSON number
+     * semantics.  A Java host hands over {@code Long}, {@code Integer},
+     * {@code Double}, {@code Float}, {@code BigInteger} or {@code BigDecimal}
+     * where the engine carries its own {@link ClcJson.JNum} token.  These are all
+     * the same JSON number — an encoding detail, not a distinct type — so they
+     * are folded into the token before any layer runs, instead of falling into a
+     * string-shaped comparison or an "unexpected type" refusal.  A
+     * {@link Boolean} is not a {@link Number} and stays a boolean: §6.2 makes
+     * booleans exact and never numeric.
+     *
+     * <p>Returns a normalized copy; the caller's structure is never mutated.
+     */
+    private static Object normalizeNumericCarriers(Object v) {
+        if (v == null || v instanceof ClcJson.JNum || v instanceof String || v instanceof Boolean) return v;
+        if (v instanceof Number) {
+            Number n = (Number) v;
+            return new ClcJson.JNum(n.doubleValue(), isIntegralCarrier(n));
         }
-        rejectNonFinite(params);
-        rejectUnpairedSurrogates(params);
-
-        if (paramsDepth(params, 1) > MAX_PARAMS_NESTING) throw new ClcJson.InvalidParamsSize("invalid_params_size");
-        String serialized;
-        try {
-            serialized = ClcJson.canonicalJson(params);
-        } catch (ClcJson.CanonicalJSONError e) {
-            throw new ClcJson.InvalidParamsNumber("invalid_params_number: " + e.getMessage());
-        }
-        if (serialized.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_PARAMS_SERIALIZED_BYTES) {
-            throw new ClcJson.InvalidParamsSize("invalid_params_size");
-        }
-        for (Map.Entry<String, Object> e : ((Map<String, Object>) params).entrySet()) {
-            if (e.getValue() == null) {
-                throw new ClcJson.InvalidParamsNull("invalid_params_null: " + e.getKey());
+        if (v instanceof Map) {
+            Map<Object, Object> out = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) {
+                out.put(normalizeNumericCarriers(e.getKey()), normalizeNumericCarriers(e.getValue()));
             }
+            return out;
         }
+        if (v instanceof List) {
+            List<Object> out = new ArrayList<>();
+            for (Object item : (List<?>) v) out.add(normalizeNumericCarriers(item));
+            return out;
+        }
+        return v;
     }
+
+    /** Whether a host carrier denotes a JSON integer (the {@code isInt} facet). */
+    private static boolean isIntegralCarrier(Number n) {
+        if (n instanceof Byte || n instanceof Short || n instanceof Integer || n instanceof Long
+                || n instanceof java.math.BigInteger) {
+            return true;
+        }
+        if (n instanceof java.math.BigDecimal) {
+            return ((java.math.BigDecimal) n).stripTrailingZeros().scale() <= 0;
+        }
+        double d = n.doubleValue();
+        return Double.isFinite(d) && d == Math.rint(d);
+    }
+
+    public static void validateParams(Object params) {
+          if (params == null) return;
+          if (!(params instanceof Map)) {
+              throw new ClcJson.InvalidParamsNumber("invalid_params_number");
+          }
+          // §6.2 step 9: fold host numeric carriers into the engine's own token
+          // before validating, so every check below sees JSON numbers only.
+          Object normalized = normalizeNumericCarriers(params);
+          rejectNonFinite(normalized);
+          rejectIJSONIntegerOverBound(normalized);
+          rejectUnpairedSurrogates(normalized);
+
+          if (paramsDepth(normalized, 1) > MAX_PARAMS_NESTING) throw new ClcJson.InvalidParamsSize("invalid_params_size");
+          String serialized;
+          try {
+              serialized = ClcJson.canonicalJson(normalized);
+          } catch (ClcJson.CanonicalJSONError e) {
+              throw new ClcJson.InvalidParamsNumber("invalid_params_number: " + e.getMessage());
+          }
+          if (serialized.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_PARAMS_SERIALIZED_BYTES) {
+              throw new ClcJson.InvalidParamsSize("invalid_params_size");
+          }
+          for (Map.Entry<String, Object> e : ((Map<String, Object>) normalized).entrySet()) {
+              if (e.getValue() == null) {
+                  throw new ClcJson.InvalidParamsNull("invalid_params_null: " + e.getKey());
+              }
+          }
+      }
 
     private static int paramsDepth(Object v, int depth) {
         int maxDepth = depth;
@@ -147,6 +271,17 @@ public final class Clc {
     // validate_raw_params (§6.2 step 6)
     // ------------------------------------------------------------------
     public static void validateRawParams(String raw) {
+        // §6.2 step 8 (rev CLC-1.16): a leading UTF-8 BOM is not part of a JSON
+        // text and MUST NOT be stripped.  Java's String.strip() uses
+        // Character.isWhitespace, which excludes U+FEFF (a Cf format character),
+        // so the check below would pass anyway — it is stated explicitly so no
+        // future "be liberal in what you accept" trim can silently re-admit it,
+        // which is exactly how ECMAScript trim() accepted a BOM-prefixed text
+        // that Python and Go refuse.  Refused before parsing, and ahead of the
+        // size/depth cap: the BOM outranks invalid_params_size.
+        if (!raw.isEmpty() && raw.charAt(0) == '\uFEFF') {
+            throw new ClcJson.InvalidParamsNumber("invalid_params_number: leading BOM");
+        }
         String t = raw.strip();
         if (t.isEmpty() || !t.startsWith("{")) throw new ClcJson.InvalidParamsNumber("invalid_params_number");
 
@@ -1011,6 +1146,14 @@ public final class Clc {
             if (parts.length != 3 || !isStrictJsonInteger(parts[2])) {
                 throw new ClcJson.InvalidConstraint("invalid_constraint: " + c);
             }
+            // The constraint operand is not exempt from the I-JSON bound (§8.1
+            // max_rows × key-closure reconciliation, rev CLC-1.16): an integer
+            // magnitude above 2^53-1 has no exact binary64 representation, so
+            // binding it would round the ceiling and decide "op <= grant" on a
+            // value the signer never wrote.  Refused as invalid_constraint.
+            if (ClcJson.exceedsIJSONIntegerBound(parts[2])) {
+                throw new ClcJson.InvalidConstraint("invalid_constraint: " + c);
+            }
         } else if (constraintType.equals("time")) {
             String joined = constraintParams(c);
             if (!joined.startsWith("window:") || !validTimeWindowJson(joined.substring("window:".length()))) {
@@ -1242,7 +1385,7 @@ public final class Clc {
             }
         }
 
-        Set<Object> obligations = new java.util.TreeSet<>((a, b) -> String.valueOf(a).compareTo(String.valueOf(b)));
+        Set<Object> obligations = new java.util.TreeSet<>(UTF8_ORDER);
         if (decision.get("unresolved") instanceof List) obligations.addAll((List<?>) decision.get("unresolved"));
         List<Object> remainder = new ArrayList<>();
         for (Object o : obligations) {
@@ -1296,6 +1439,14 @@ public final class Clc {
     }
 
     public static Map<String, Object> authorizeJsonText(List<Map<String, Object>> grants, String opId, String rawParams) {
+        // §9 (clc-1.20) order: the grant-side pre-check resolves first, then
+        // the §6.2 boundary checks on the received text, then step 1's
+        // operation-identifier validation.
+        boolean anyId = false;
+        for (Map<String, Object> g : grants) {
+            if (g != null && g.get("id") != null && !String.valueOf(g.get("id")).isEmpty()) { anyId = true; break; }
+        }
+        if (!anyId) return deny("capability_not_authorized");
         Object params = null;
         if (rawParams != null && !rawParams.isEmpty()) {
             try {
@@ -1380,7 +1531,7 @@ public final class Clc {
             if (!denyReasonFirst.isEmpty()) return deny(denyReasonFirst);
             return deny("capability_not_authorized");
         }
-        List<Object> uniq = new ArrayList<>(new java.util.TreeSet<>((a, b) -> String.valueOf(a).compareTo(String.valueOf(b))));
+        List<Object> uniq = new ArrayList<>(new java.util.TreeSet<>(UTF8_ORDER));
         uniq.addAll(unresolved);
         if (!uniq.isEmpty()) {
             Map<String, Object> r = new LinkedHashMap<>();
@@ -1546,7 +1697,7 @@ public final class Clc {
     /** §7.1 derived chain-constraint projection (rev CLC-1.12). */
     public static List<Object> constraintUnion(List<Map<String, Object>> chain) {
         if (chain.isEmpty()) throw new ClcJson.CapabilityNotAuthorized("absent_source");
-        Set<Object> out = new java.util.TreeSet<>((a, b) -> String.valueOf(a).compareTo(String.valueOf(b)));
+        Set<Object> out = new java.util.TreeSet<>(UTF8_ORDER);
         for (Map<String, Object> g : chain) {
             out.addAll(g.get("constraints") instanceof List ? (List<?>) g.get("constraints") : new ArrayList<>());
         }
@@ -1570,4 +1721,322 @@ public final class Clc {
         }
         return authorize(effective, op);
     }
+
+    // --- Declared parameter domains (CLC-1.19 §6.7) ------------------------------
+
+    /**
+     * Result of {@link #normalizeForDomains}: the rewritten parameter map plus a
+     * canonical reason code when normalization failed. {@code params} is
+     * {@code null} exactly when {@code reason} is non-empty.
+     */
+    public record DomainNormalization(Map<String, Object> params, String reason) {
+    }
+
+    private static final java.util.Set<String> KNOWN_DOMAINS_ALL = new java.util.HashSet<>(
+            java.util.Arrays.asList("bound", "enum", "exact", "quantity", "decimal-string", "subdomain", "path-prefix"));
+    private static final java.util.Set<String> STRING_DOMAINS = new java.util.HashSet<>(
+            java.util.Arrays.asList("decimal-string", "subdomain", "path-prefix"));
+    private static final java.util.Set<String> SHAPE_DOMAINS = new java.util.HashSet<>(
+            java.util.Arrays.asList("bound", "enum", "exact"));
+
+    private static class Decimal {
+        final java.math.BigInteger n;
+        final int e;
+        Decimal(java.math.BigInteger n, int e) { this.n = n; this.e = e; }
+    }
+
+    private static Decimal parseDecimal(String s) {
+        if (s == null || s.isEmpty()) return null;
+        // No trimming: whitespace is not part of the §6.7 decimal grammar, so
+        // " 500 " is a malformed binding rather than the number 500.
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^([+-]?)(\\d+)(?:\\.(\\d+))?(?:[eE]([+-]?\\d+))?$").matcher(s);
+        if (!m.matches()) return null;
+        String sign = m.group(1);
+        String intp = m.group(2);
+        String frac = m.group(3) == null ? "" : m.group(3);
+        String exp = m.group(4);
+        String digits = (intp + frac).replaceFirst("^0+(?=\\d)", "");
+        if (digits.isEmpty()) digits = "0";
+        java.math.BigInteger n = new java.math.BigInteger(sign.equals("-") ? "-" + digits : digits);
+        int e = (exp == null ? 0 : Integer.parseInt(exp)) - frac.length();
+        return new Decimal(n, e);
+    }
+
+    private static int cmpDecimal(Decimal a, Decimal b) {
+        int e = Math.min(a.e, b.e);
+        java.math.BigInteger A = a.n.multiply(java.math.BigInteger.TEN.pow(a.e - e));
+        java.math.BigInteger B = b.n.multiply(java.math.BigInteger.TEN.pow(b.e - e));
+        return A.compareTo(B);
+    }
+
+    private static boolean cleanPath(String p) {
+        if (p == null || !p.startsWith("/")) return false;
+        if (p.length() > 1 && p.endsWith("/")) return false;
+        String[] segs = p.split("/");
+        for (int i = 1; i < segs.length; i++) {
+            String seg = segs[i];
+            if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Lower-cases a DNS name, strips one trailing root dot and rejects
+     * whitespace or any empty label, returning {@code ""} for a name that is
+     * not a valid subdomain part.  Whitespace is rejected rather than trimmed:
+     * a peer that sends " example.com" has a malformed binding, not the domain
+     * example.com.
+     */
+    private static String normalizeDomainName(String s) {
+        if (s == null
+                || s.codePoints().anyMatch(cp -> Character.isWhitespace(cp) || Character.isSpaceChar(cp))) {
+            return "";
+        }
+        String t = s.toLowerCase(java.util.Locale.ROOT);
+        if (t.endsWith(".")) t = t.substring(0, t.length() - 1);
+        if (t.isEmpty()) return "";
+        for (String label : t.split("\\.", -1)) {
+            if (label.isEmpty()) return "";
+        }
+        return t;
+    }
+
+    private static String[] stringDomainCovers(String domain, Object parent, Object child) {
+        if (!(parent instanceof String) || !(child instanceof String)) {
+            return new String[]{"false", "invalid_params_binding"};
+        }
+        String p = (String) parent;
+        String c = (String) child;
+        if ("decimal-string".equals(domain)) {
+            Decimal dp = parseDecimal(p);
+            Decimal dc = parseDecimal(c);
+            if (dp == null || dc == null) return new String[]{"false", "invalid_params_binding"};
+            return cmpDecimal(dc, dp) <= 0 ? new String[]{"true", ""} : new String[]{"false", "params_exceed_grant"};
+        }
+        if ("subdomain".equals(domain)) {
+            // A DNS name: lower-cased, one trailing root dot stripped, and every
+            // label non-empty (matches register/semantics/domains.go).
+            String pp = normalizeDomainName(p);
+            String cc = normalizeDomainName(c);
+            if (pp.isEmpty() || cc.isEmpty()) return new String[]{"false", "invalid_params_binding"};
+            if (cc.equals(pp) || cc.endsWith("." + pp)) return new String[]{"true", ""};
+            return new String[]{"false", "params_exceed_grant"};
+        }
+        if ("path-prefix".equals(domain)) {
+            if (!cleanPath(p) || !cleanPath(c)) return new String[]{"false", "invalid_params_binding"};
+            String pp2 = p.equals("/") ? "/" : p.replaceAll("/$", "");
+            if (c.equals(pp2) || c.startsWith(pp2.equals("/") ? "/" : pp2 + "/")) return new String[]{"true", ""};
+            return new String[]{"false", "params_exceed_grant"};
+        }
+        return new String[]{"false", "unsupported_domain"};
+    }
+
+    private static Map<String, Object> copyParams(Map<String, Object> params) {
+        if (params == null) return null;
+        return new LinkedHashMap<>(params);
+    }
+
+    /**
+     * Rewrite every declared {@code quantity} value into its normalized number.
+     * Declared string-shaped domains ({@code decimal-string}, {@code subdomain},
+     * {@code path-prefix}) are decided by the caller's pre-check and pass
+     * through unchanged here; a domain name the revision does not define is
+     * refused with {@code unsupported_domain}. Mirrors Go's
+     * {@code semantics.NormalizeForDomains}.
+     */
+    public static DomainNormalization normalizeForDomains(Map<String, Object> params, Map<String, Object> dm) {
+        if (params == null || params.isEmpty() || dm == null || dm.isEmpty()) {
+            return new DomainNormalization(params, "");
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : params.entrySet()) {
+            String k = e.getKey();
+            Object v = e.getValue();
+            Map<String, Object> spec = (Map<String, Object>) dm.get(k);
+            if (spec == null) {
+                out.put(k, v);
+                continue;
+            }
+            String domain = (String) spec.get("domain");
+            if (domain == null) {
+                out.put(k, v);
+                continue;
+            }
+            if (SHAPE_DOMAINS.contains(domain)) {
+                out.put(k, v);
+                continue;
+            }
+            if (STRING_DOMAINS.contains(domain)) {
+                out.put(k, v);
+                continue;
+            }
+            if (!KNOWN_DOMAINS_ALL.contains(domain)) {
+                return new DomainNormalization(null, "unsupported_domain");
+            }
+            if (!(v instanceof Map)) {
+                return new DomainNormalization(null, "invalid_params_binding");
+            }
+            Map<String, Object> q = (Map<String, Object>) v;
+            Object valObj = q.get("value");
+            Object unitObj = q.get("unit");
+            if (!(valObj instanceof Number) || !(unitObj instanceof String) || ((String) unitObj).isEmpty()) {
+                return new DomainNormalization(null, "invalid_params_binding");
+            }
+            Number valN = (Number) valObj;
+            double val = valN.doubleValue();
+            if (Double.isNaN(val) || Double.isInfinite(val)) {
+                return new DomainNormalization(null, "invalid_params_binding");
+            }
+            String unit = (String) unitObj;
+            String specUnit = spec.get("unit") == null ? null : (String) spec.get("unit");
+            if (!unit.equals(specUnit)) {
+                return new DomainNormalization(null, "unit_mismatch");
+            }
+            int scale = 0;
+            if (q.containsKey("scale")) {
+                Object s = q.get("scale");
+                if (!(s instanceof Number)) return new DomainNormalization(null, "invalid_params_binding");
+                double sd = ((Number) s).doubleValue();
+                if (sd != Math.floor(sd)) return new DomainNormalization(null, "invalid_params_binding");
+                scale = (int) sd;
+            }
+            out.put(k, val * Math.pow(10.0, -scale));
+        }
+        return new DomainNormalization(out, "");
+    }
+
+    private static Map<String, Object> neutralize(Map<String, Object> params, String name) {
+        if (params == null) return null;
+        Map<String, Object> out = new LinkedHashMap<>(params);
+        out.put(name, "domain-covered");
+        return out;
+    }
+
+    public static Map<String, Object> authorizeSetWithDomains(List<Map<String, Object>> grants, Map<String, Object> op, Map<String, Object> dm) {
+        Map<String, Object> opParams = copyParams(op != null ? (Map<String, Object>) op.get("params") : null);
+        List<Map<String, Object>> norm = new ArrayList<>();
+        for (Map<String, Object> g : grants) {
+            Map<String, Object> gParams = copyParams(g != null ? (Map<String, Object>) g.get("params") : null);
+            boolean usable = true;
+            if (dm != null) {
+                for (Map.Entry<String, Object> de : dm.entrySet()) {
+                    String name = de.getKey();
+                    Map<String, Object> spec = (Map<String, Object>) de.getValue();
+                    String domain = spec == null ? null : (String) spec.get("domain");
+                    if (domain == null || !STRING_DOMAINS.contains(domain)) continue;
+                    if (gParams == null || opParams == null) continue;
+                    if (!gParams.containsKey(name) || !opParams.containsKey(name)) continue;
+                    String[] res = stringDomainCovers(domain, gParams.get(name), opParams.get(name));
+                    boolean ok = "true".equals(res[0]);
+                    if (!ok) {
+                        if ("invalid_params_binding".equals(res[1])) {
+                            return deny(res[1]);
+                        }
+                        usable = false;
+                        break;
+                    }
+                    gParams.put(name, "domain-covered");
+                    opParams.put(name, "domain-covered");
+                }
+            }
+            if (!usable) continue;
+            DomainNormalization nr = normalizeForDomains(gParams, dm);
+            String nreason = nr.reason();
+            if (nreason != null && !nreason.isEmpty()) {
+                return deny(nreason);
+            }
+            Map<String, Object> gg = new LinkedHashMap<>(g);
+            gg.put("params", nr.params());
+            norm.add(gg);
+        }
+        if (!grants.isEmpty() && norm.isEmpty()) {
+            return deny("params_exceed_grant");
+        }
+        DomainNormalization nrOp = normalizeForDomains(opParams, dm);
+        String nreasonOp = nrOp.reason();
+        if (nreasonOp != null && !nreasonOp.isEmpty()) {
+            return deny(nreasonOp);
+        }
+        Map<String, Object> opOut = new LinkedHashMap<>(op);
+        opOut.put("params", nrOp.params());
+        return authorizeSet(norm, opOut);
+    }
+
+    public static Map<String, Object> entailsWithDomains(Map<String, Object> grant, Map<String, Object> op, Map<String, Object> dm) {
+        Map<String, Object> gp = copyParams(grant != null ? (Map<String, Object>) grant.get("params") : null);
+        Map<String, Object> opp = copyParams(op != null ? (Map<String, Object>) op.get("params") : null);
+        if (dm != null) {
+            for (Map.Entry<String, Object> de : dm.entrySet()) {
+                String name = de.getKey();
+                Map<String, Object> spec = (Map<String, Object>) de.getValue();
+                String domain = spec == null ? null : (String) spec.get("domain");
+                if (domain == null || !STRING_DOMAINS.contains(domain)) continue;
+                if (gp == null || opp == null) continue;
+                if (!gp.containsKey(name) || !opp.containsKey(name)) continue;
+                String[] res = stringDomainCovers(domain, gp.get(name), opp.get(name));
+                boolean ok = "true".equals(res[0]);
+                if (!ok) {
+                    return decisionEntails(false, (String) res[1]);
+                }
+                gp.put(name, "domain-covered");
+                opp.put(name, "domain-covered");
+            }
+        }
+        DomainNormalization nr1 = normalizeForDomains(gp, dm);
+        if (nr1.reason() != null && !nr1.reason().isEmpty()) {
+            return decisionEntails(false, nr1.reason());
+        }
+        DomainNormalization nr2 = normalizeForDomains(opp, dm);
+        if (nr2.reason() != null && !nr2.reason().isEmpty()) {
+            return decisionEntails(false, nr2.reason());
+        }
+        Map<String, Object> gg = new LinkedHashMap<>(grant);
+        gg.put("params", nr1.params());
+        Map<String, Object> oo = new LinkedHashMap<>(op);
+        oo.put("params", nr2.params());
+        return entails(gg, oo);
+    }
+
+    public static Map<String, Object> containsWithDomains(Map<String, Object> parent, Map<String, Object> child, Map<String, Object> parentDm, Map<String, Object> childDm) {
+        Map<String, Object> pp = copyParams(parent != null ? (Map<String, Object>) parent.get("params") : null);
+        Map<String, Object> cp = copyParams(child != null ? (Map<String, Object>) child.get("params") : null);
+        if (parentDm != null && childDm != null) {
+            for (Map.Entry<String, Object> de : parentDm.entrySet()) {
+                String name = de.getKey();
+                Map<String, Object> pspec = (Map<String, Object>) de.getValue();
+                Map<String, Object> cspec = (Map<String, Object>) childDm.get(name);
+                if (cspec == null) continue;
+                String pd = pspec == null ? null : (String) pspec.get("domain");
+                String cd = cspec == null ? null : (String) cspec.get("domain");
+                if (pd == null || cd == null || !pd.equals(cd)) {
+                    return containsResult(false, "params_not_narrower");
+                }
+                if (STRING_DOMAINS.contains(pd)) {
+                    if (pp != null && cp != null && pp.containsKey(name) && cp.containsKey(name)) {
+                        String[] res = stringDomainCovers(pd, pp.get(name), cp.get(name));
+                        boolean ok = "true".equals(res[0]);
+                        if (!ok) {
+                            return containsResult(false, "params_not_narrower");
+                        }
+                        pp.put(name, "domain-covered");
+                        cp.put(name, "domain-covered");
+                    }
+                }
+            }
+        }
+        DomainNormalization nr1 = normalizeForDomains(pp, parentDm);
+        if (nr1.reason() != null && !nr1.reason().isEmpty()) {
+            return containsResult(false, "params_not_narrower");
+        }
+        DomainNormalization nr2 = normalizeForDomains(cp, childDm);
+        if (nr2.reason() != null && !nr2.reason().isEmpty()) {
+            return containsResult(false, "params_not_narrower");
+        }
+        Map<String, Object> gg = new LinkedHashMap<>(parent);
+        gg.put("params", nr1.params());
+        Map<String, Object> cc = new LinkedHashMap<>(child);
+        cc.put("params", nr2.params());
+        return contains(gg, cc);
+    }
+
 }

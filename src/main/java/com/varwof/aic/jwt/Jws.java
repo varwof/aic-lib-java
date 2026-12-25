@@ -2,6 +2,7 @@ package com.varwof.aic.jwt;
 
 import com.varwof.aic.AicException;
 import com.varwof.aic.Ecdsa;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -24,6 +25,12 @@ public final class Jws {
     private Jws() {
     }
 
+    static {
+        if (java.security.Security.getProvider("BC") == null) {
+            java.security.Security.addProvider(new BouncyCastleProvider());
+        }
+    }
+
     /**
      * Full JOSE algorithm allowlist. ES384, ES512, RS384 and RS512 are
      * MAY-level: a conforming implementation MAY reject them, and this one
@@ -32,11 +39,13 @@ public final class Jws {
     public static final Set<String> ALLOWED_ALGS = Set.of(
             "ES256", "ES384", "ES512",
             "RS256", "RS384", "RS512",
-            "PS256", "PS384", "PS512", "EdDSA");
+            "PS256", "PS384", "PS512", "EdDSA", "Ed25519",
+            "ML-DSA-44", "ML-DSA-65", "ML-DSA-87");
 
     /** Algorithms actually implemented here. */
     public static final Set<String> IMPLEMENTED_ALGS = Set.of(
-            "ES256", "RS256", "PS256", "PS384", "PS512", "EdDSA");
+            "ES256", "RS256", "PS256", "PS384", "PS512", "EdDSA", "Ed25519",
+            "ML-DSA-44", "ML-DSA-65", "ML-DSA-87");
 
     public static String b64uEncode(byte[] bytes) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
@@ -120,10 +129,18 @@ public final class Jws {
                 case "PS512":
                     return signPSS(input, key, "SHA-512", 64);
                 case "EdDSA":
+                case "Ed25519":
                     Signature ed = Signature.getInstance("Ed25519");
                     ed.initSign(key);
                     ed.update(input);
                     return ed.sign();
+                case "ML-DSA-44":
+                case "ML-DSA-65":
+                case "ML-DSA-87":
+                    Signature ml = Signature.getInstance(alg, "BC");
+                    ml.initSign(key);
+                    ml.update(input);
+                    return ml.sign();
                 default:
                     throw new AicException("algorithm \"" + alg + "\" not supported");
             }
@@ -219,10 +236,19 @@ public final class Jws {
                 verifyPSS(input, sig, pub, "SHA-512", 64);
                 break;
             case "EdDSA":
+            case "Ed25519":
                 Signature ed = Signature.getInstance("Ed25519");
                 ed.initVerify(pub);
                 ed.update(input);
-                require(ed.verify(sig), "EdDSA signature verification failed");
+                require(ed.verify(sig), "Ed25519 signature verification failed");
+                break;
+            case "ML-DSA-44":
+            case "ML-DSA-65":
+            case "ML-DSA-87":
+                Signature ml = Signature.getInstance(alg, "BC");
+                ml.initVerify(pub);
+                ml.update(input);
+                require(ml.verify(sig), alg + " signature verification failed");
                 break;
             default:
                 throw new AicException("algorithm \"" + alg + "\" not supported");

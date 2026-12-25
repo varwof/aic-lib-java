@@ -20,7 +20,7 @@ public final class ContainsRun {
 
     private static String asStr(Object o) { return o instanceof String ? (String) o : ""; }
 
-    public static void main(String[] args) {
+    public static int run(String... args) {
         String path = Runner.corpusPath("CLC_D_VECTORS",
                 "/capability/data/_vectors/clc-d/containment-vectors.json");
         List<Object> vectors = Runner.loadJsonArray(path);
@@ -51,6 +51,10 @@ public final class ContainsRun {
             }
         }
         System.out.println("Total: " + vectors.size() + " | Pass: " + passCount + " | Fail: " + failCount);
-        System.exit(failCount > 0 ? 1 : 0);
+        return failCount;
+    }
+
+    public static void main(String[] args) {
+        System.exit(run(args));
     }
 }

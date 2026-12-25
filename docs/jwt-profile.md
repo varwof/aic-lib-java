@@ -59,6 +59,16 @@ if (d.permit()) {
 | `statusCheckers` | Token Status List reference checks |
 | `nonceStore` | anti-replay (see below) |
 
+## Certificate and JWKS export
+
+`CertJwk.certToJwk(cert)` turns an X.509 certificate into a JWK for the same
+key: `kid` is the base64url SPKI SHA-256 used by AIC-JWT key binding, `use` is
+`sig`, `x5c` carries the certificate DER, and `x5t` is its SHA-256 thumbprint.
+`CertJwk.buildJwks(certs)` deduplicates by `kid`, and
+`CertJwk.buildJwksJson(certs)` returns the JWKS document for publication.
+`CertJwk.algForPublicKey(key)` selects ES256/ES384/ES512, RS256/PS256 or EdDSA
+from the public key.
+
 ## Anti-replay
 
 `NonceStore` tracks seen nonces. Provide a persistent implementation for

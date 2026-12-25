@@ -47,8 +47,8 @@ public final class VectorsRun {
             List<String> have = new ArrayList<>();
             Object h = got.get("constraints");
             if (h instanceof List) for (Object o : (List<Object>) h) have.add(asStr(o));
-            want.sort(null);
-            have.sort(null);
+            // Strict sequence: the corpus carries the §7.1 UTF-8 byte order and
+            // the engine must emit it as-is (rev CLC-1.15, no pre-sort).
             if (!want.equals(have)) {
                 return "result_constraints want=" + want + " got=" + have;
             }
@@ -56,7 +56,7 @@ public final class VectorsRun {
         return "";
     }
 
-    private static Map<String, Object> runVector(Map<String, Object> v) {
+    static Map<String, Object> runVector(Map<String, Object> v) {
         Map<String, Object> r = new LinkedHashMap<>();
         String id = asStr(v.get("id"));
         String kind = asStr(v.get("kind"));
@@ -162,8 +162,8 @@ public final class VectorsRun {
                 List<String> have = new ArrayList<>();
                 Object h = result.get("unresolved");
                 if (h instanceof List) for (Object o : (List<Object>) h) have.add(asStr(o));
-                want.sort(null);
-                have.sort(null);
+                // Strict sequence: §8.4 orders unresolved by the §7.1 UTF-8 byte
+                // collation and the engine emits it already sorted (no pre-sort).
                 if (!want.equals(have)) {
                     r.put("note", "unresolved want=" + want + " got=" + have);
                     r.put("pass", false);

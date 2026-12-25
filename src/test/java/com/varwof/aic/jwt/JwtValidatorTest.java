@@ -363,7 +363,7 @@ class JwtValidatorTest {
         da.nonce = p.nonce;
         String daTok = Jws.signCompact(serialize(daHdr), serialize(da), "ES256", p.principal.getPrivate());
         AicException ex = assertThrows(AicException.class, () -> Validator.validateDa(daTok, opts));
-        assertTrue(ex.getMessage().contains("ver must be 2"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("ver must be 3 (current) or 2 (legacy)"), ex.getMessage());
     }
 
     @Test

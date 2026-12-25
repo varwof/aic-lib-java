@@ -4,6 +4,7 @@ import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.DEROctetString;
 
 import java.time.Instant;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Objects;
 
@@ -54,6 +55,7 @@ public record DelegationAuthorization(
 
     private static org.bouncycastle.asn1.ASN1Primitive asn1Of(byte[] der) {
         try {
+            if (der.length > 10 * 1024 * 1024) throw new AicException("DER: too large");
             return org.bouncycastle.asn1.ASN1Primitive.fromByteArray(der);
         } catch (java.io.IOException ex) {
             throw new AicException("DelegationAuthorization: bad nested DER", ex);
@@ -80,6 +82,7 @@ public record DelegationAuthorization(
 
     public static DelegationAuthorization parse(byte[] derBytes) {
         try {
+            if (derBytes.length > 10 * 1024 * 1024) throw new AicException("DER: too large");
             return decode(org.bouncycastle.asn1.ASN1Primitive.fromByteArray(derBytes));
         } catch (java.io.IOException ex) {
             throw new AicException("DelegationAuthorization: bad DER", ex);
@@ -97,9 +100,9 @@ public record DelegationAuthorization(
         return requestedLifetime == that.requestedLifetime
                 && reason.equals(that.reason)
                 && Objects.equals(timestamp, that.timestamp)
-                && Arrays.equals(nonce, that.nonce)
+                && MessageDigest.isEqual(nonce, that.nonce)
                 && signatureAlgorithm.equals(that.signatureAlgorithm)
-                && Arrays.equals(signatureValue, that.signatureValue);
+                && MessageDigest.isEqual(signatureValue, that.signatureValue);
     }
 
     @Override

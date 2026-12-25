@@ -18,7 +18,7 @@ public final class ConstraintUnionRun {
 
     private static String asStr(Object o) { return o instanceof String ? (String) o : ""; }
 
-    public static void main(String[] args) {
+    public static int run() {
         String path = Runner.corpusPath("CLC_CONSTRAINT_UNION_VECTORS",
                 "/capability/data/_vectors/clc-v1/constraint-union-vectors.json");
         List<Object> vectors = Runner.loadJsonArray(path);
@@ -53,6 +53,10 @@ public final class ConstraintUnionRun {
             }
         }
         System.out.println("Total: " + vectors.size() + " | Pass: " + pass + " | Fail: " + fail);
-        System.exit(fail > 0 ? 1 : 0);
+        return fail;
+    }
+
+    public static void main(String[] args) {
+        System.exit(run());
     }
 }

@@ -1,7 +1,11 @@
 package com.varwof.aic;
 
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
+import org.bouncycastle.cert.X509CertificateHolder;
 
+import java.security.PublicKey;
+import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -21,6 +25,7 @@ public final class AicValidator {
     private static final List<ASN1ObjectIdentifier> KNOWN_EXTENSION_OIDS = List.of(
             Oids.AIC_AGENT_IDENTITY,
             Oids.AIC_DELEGATION_AUTHORIZATION,
+            Oids.DELEGATION_DEPTH_CONTROL,
             Oids.PRINCIPAL_AUTHORIZATION,
             Oids.MARKET_ACCESS_ID);
 
@@ -46,6 +51,10 @@ public final class AicValidator {
                 throw new AicException("aic: capability[" + i + "].parameters length " + cap.parameters().length
                         + ": must be 0-" + Limits.MAX_CAP_PARAMS);
             }
+            if (cap.hasParameters() && !JsonUtil.isJsonContainer(cap.parameters())) {
+                throw new AicException("aic: capability[" + i
+                        + "].parameters: must be a JSON object or array");
+            }
             if (CONSTRAINT_SCHEME.equals(cap.schemeId())) {
                 throw new AicException("aic: capability[" + i + "].schemeId \"" + CONSTRAINT_SCHEME
                         + "\": constraint scheme forbidden in capabilities");
@@ -69,6 +78,12 @@ public final class AicValidator {
         DelegationAuthorization da = aic.delegationAuthorization();
         if (da == null || !da.isPresent()) {
             throw new AicException("aic: delegationAuthorization is required but missing");
+        }
+        if (da.signatureAlgorithm() != null
+                && SigAlgorithms.requiresAbsentParameters(da.signatureAlgorithm().oid)
+                && da.signatureAlgorithm().hasParameters()) {
+            throw new AicException("aic: " + da.signatureAlgorithm().oid.getId()
+                    + " AlgorithmIdentifier parameters must be absent");
         }
         if (da.reason().reasonCode().isEmpty()) {
             throw new AicException("aic: delegationAuth.reason.reasonCode: must not be empty");
@@ -95,6 +110,139 @@ public final class AicValidator {
                     + ": must be 1-" + Limits.MAX_REQUESTED_LIFETIME);
         }
         validateConstraints("aic", aic.authorizationConstraints());
+        validateDelegationDepthControl(aic);
+    }
+
+    /**
+     * Enforce the AIC -03 single-level profile on DelegationDepthControl
+     * extensions: chainDepth must be 0, never exceed maxDepth, and both values
+     * must fit 0..255.
+     */
+    public static void validateDelegationDepthControl(Aic aic) {
+        if (aic == null) {
+            return;
+        }
+        for (int i = 0; i < aic.extensions().size(); i++) {
+            ExtField ext = aic.extensions().get(i);
+            if (!Oids.DELEGATION_DEPTH_CONTROL.equals(ext.extnId())) {
+                continue;
+            }
+            DelegationDepthControl ddc;
+            try {
+                ddc = DelegationDepthControl.parse(ext.extnValue());
+            } catch (AicException ex) {
+                throw new AicException("aic: extensions[" + i + "] DelegationDepthControl: "
+                        + ex.getMessage());
+            }
+            if (ddc.chainDepth() < 0 || ddc.chainDepth() > 255
+                    || ddc.maxDepth() < 0 || ddc.maxDepth() > 255) {
+                throw new AicException("aic: extensions[" + i
+                        + "] DelegationDepthControl chainDepth/maxDepth out of range");
+            }
+            if (ddc.chainDepth() != 0) {
+                throw new AicException("aic: DelegationDepthControl chainDepth " + ddc.chainDepth()
+                        + " not supported: this revision defines single-level delegation only");
+            }
+            if (ddc.chainDepth() > ddc.maxDepth()) {
+                throw new AicException("aic: DelegationDepthControl chainDepth " + ddc.chainDepth()
+                        + " exceeds maxDepth " + ddc.maxDepth());
+            }
+        }
+    }
+
+    /** True for pure ML-DSA and Composite ML-DSA signature OIDs. */
+    public static boolean isPQCSignatureOID(ASN1ObjectIdentifier oid) {
+        return SigAlgorithms.isPQC(oid);
+    }
+
+    /** True when the public key carries a pure or Composite ML-DSA SPKI. */
+    public static boolean isPQCPublicKey(PublicKey pub) {
+        if (pub == null) {
+            return false;
+        }
+        try {
+            SubjectPublicKeyInfo spki = SubjectPublicKeyInfo.getInstance(pub.getEncoded());
+            return isPQCSignatureOID(spki.getAlgorithm().getAlgorithm());
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    /** Apply the delegation-authorization signature part of the policy. */
+    public static void validateAICPolicy(Aic aic, AlgorithmPolicy policy) {
+        if (aic == null) {
+            throw new AicException("aic: nil");
+        }
+        if (policy == null) {
+            policy = AlgorithmPolicy.none();
+        }
+        if (policy.requirePQC()
+                && (aic.delegationAuthorization() == null
+                || aic.delegationAuthorization().signatureAlgorithm() == null
+                || !isPQCSignatureOID(aic.delegationAuthorization().signatureAlgorithm().oid))) {
+            String got = aic.delegationAuthorization() == null
+                    || aic.delegationAuthorization().signatureAlgorithm() == null
+                    ? "missing" : aic.delegationAuthorization().signatureAlgorithm().oid.getId();
+            throw new AicException("aic: deployment policy requires ML-DSA or Composite ML-DSA; "
+                    + "delegationAuthorization uses " + got);
+        }
+    }
+
+    /** Check a certificate's outer signature and subject key against the policy. */
+    public static void validateCertificatePolicy(X509Certificate cert, AlgorithmPolicy policy) {
+        if (cert == null) {
+            throw new AicException("certificate: nil");
+        }
+        if (policy == null || !policy.requirePQC()) {
+            return;
+        }
+        ASN1ObjectIdentifier sigAlg;
+        try {
+            sigAlg = new ASN1ObjectIdentifier(cert.getSigAlgOID());
+        } catch (Exception ex) {
+            throw new AicException("certificate policy: outer signature: " + ex.getMessage());
+        }
+        if (!isPQCSignatureOID(sigAlg)) {
+            throw new AicException("certificate policy: outer signature " + sigAlg
+                    + " is not ML-DSA or Composite ML-DSA");
+        }
+        if (!isPQCPublicKey(cert.getPublicKey())) {
+            throw new AicException("certificate policy: subject public key is not ML-DSA or Composite ML-DSA");
+        }
+    }
+
+    /** Holder overload for BC-parsed certificates. */
+    public static void validateCertificatePolicy(X509CertificateHolder cert, AlgorithmPolicy policy) {
+        if (cert == null) {
+            throw new AicException("certificate: nil");
+        }
+        if (policy == null || !policy.requirePQC()) {
+            return;
+        }
+        ASN1ObjectIdentifier sigAlg = cert.getSignatureAlgorithm().getAlgorithm();
+        if (!isPQCSignatureOID(sigAlg)) {
+            throw new AicException("certificate policy: outer signature " + sigAlg
+                    + " is not ML-DSA or Composite ML-DSA");
+        }
+        ASN1ObjectIdentifier keyAlg = cert.getSubjectPublicKeyInfo().getAlgorithm().getAlgorithm();
+        if (!isPQCSignatureOID(keyAlg)) {
+            throw new AicException("certificate policy: subject public key is not ML-DSA or Composite ML-DSA");
+        }
+    }
+
+    /** Enforce the policy over the AIC and every supplied path certificate. */
+    public static void validateAICPolicyWithCertificates(Aic aic, List<X509Certificate> certs,
+                                                         AlgorithmPolicy policy) {
+        validateAICPolicy(aic, policy);
+        if (certs != null) {
+            for (int i = 0; i < certs.size(); i++) {
+                try {
+                    validateCertificatePolicy(certs.get(i), policy);
+                } catch (AicException ex) {
+                    throw new AicException("certificate[" + i + "]: " + ex.getMessage());
+                }
+            }
+        }
     }
 
     private static void validateConstraints(String prefix, List<Capability> constraints) {
@@ -115,8 +263,9 @@ public final class AicValidator {
                 throw new AicException(prefix + ": authorizationConstraints[" + i + "].parameters length "
                         + c.parameters().length + ": must be 0-" + Limits.MAX_CONSTRAINT_PARAMS);
             }
-            if (c.hasParameters() && !JsonUtil.isValidJson(c.parameters())) {
-                throw new AicException(prefix + ": authorizationConstraints[" + i + "].parameters: invalid JSON");
+            if (c.hasParameters() && !JsonUtil.isJsonContainer(c.parameters())) {
+                throw new AicException(prefix + ": authorizationConstraints[" + i
+                        + "].parameters: must be a JSON object or array");
             }
             if ("max-concurrent".equals(c.capabilityId()) && c.hasParameters()) {
                 try {

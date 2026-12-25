@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 mkdir -p lib
 cd lib
 
-BC=1.78.1
+BC=1.87
 JACKSON=2.17.1
 JUNIT=5.10.2
 PLATFORM=1.10.2
@@ -36,4 +36,10 @@ for u in "${urls[@]}"; do
   fi
   echo "  fetch   $f"
   curl -sS -fO "https://repo1.maven.org/maven2/$u" || { echo "FAILED: $u"; exit 1; }
+done
+
+# remove stale BC jars so scripts/build.sh cannot pick an older major copy
+for f in bcprov-jdk18on-*.jar bcpkix-jdk18on-*.jar bcutil-jdk18on-*.jar; do
+  [ -e "$f" ] || continue
+  case "$f" in *-$BC.jar) ;; *) rm -f "$f";; esac
 done

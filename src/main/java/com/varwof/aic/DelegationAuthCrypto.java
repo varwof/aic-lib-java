@@ -48,28 +48,25 @@ public final class DelegationAuthCrypto {
     }
 
     /**
-     * Validate an agent key binding: keyHash length 1..64, matching the
-     * declared hashAlgo output length.
+     * Validate an agent key binding: version 2 must encode SHA-256 explicitly
+     * and keyHash must be exactly 32 octets. Omitted or other algorithms fail
+     * closed, matching Go {@code ValidateAgentKeyBinding}.
      */
     public static void validateAgentKeyBinding(AgentKeyBinding b) {
         if (b == null || b.isZero()) {
             throw new AicException("agent_key_binding: keyHash required for DA version 2");
         }
-        ASN1ObjectIdentifier algo = b.hashAlgoOid();
-        String name = HashAlgorithms.nameForOid(algo);
-        if (name.isEmpty()) {
-            throw new AicException("agent_key_binding: hashAlgo " + algo.getId() + ": unsupported keyHash algorithm");
+        if (b.hashAlgo == null || b.hashAlgo.oid == null) {
+            throw new AicException("agent_key_binding: hashAlgo required and must be SHA-256");
         }
-        Integer want = HashAlgorithms.outputLength(algo);
-        if (want == null) {
-            throw new AicException("agent_key_binding: hashAlgo " + algo.getId() + ": no output length mapping");
+        ASN1ObjectIdentifier algo = b.hashAlgo.oid;
+        if (!Oids.SHA256.equals(algo)) {
+            throw new AicException("agent_key_binding: hashAlgo " + algo
+                    + ": this revision permits SHA-256 only");
         }
-        if (b.keyHash.length < 1 || b.keyHash.length > 64) {
-            throw new AicException("agent_key_binding: keyHash length " + b.keyHash.length + ": must be 1-64");
-        }
-        if (b.keyHash.length != want) {
+        if (b.keyHash.length != 32) {
             throw new AicException("agent_key_binding: keyHash length " + b.keyHash.length
-                    + ": must be " + want + " (" + name + ")");
+                    + ": must be 32 (SHA-256)");
         }
     }
 
@@ -157,6 +154,9 @@ public final class DelegationAuthCrypto {
         if (!SigAlgorithms.isSupported(oid)) {
             return false;
         }
+        if (SigAlgorithms.requiresAbsentParameters(oid) && da.signatureAlgorithm().hasParameters()) {
+            return false;
+        }
         if (Oids.ED25519.equals(oid) && (da.signatureValue().length != 64)) {
             return false;
         }
@@ -166,16 +166,81 @@ public final class DelegationAuthCrypto {
     }
 
     /**
-     * Verify the DA carried by an AIC, reconstructing the TBS from the AIC.
-     * Returns false when the AIC has no present DA or the signature does not
-     * verify.
+     * Verify the DA carried by an AIC against the principal's key, negotiating
+     * the DA version like the Go {@code VerifyDelegationAuthWithAgent}: the AIC
+     * version selects v1 (no binding) or v2 (binding over the agent SPKI);
+     * version 0 prefers v2 when an agent SPKI is at hand and falls back to the
+     * legacy v1 DER.
+     *
+     * <p>{@code agentKeySpkiDer} is the DER SubjectPublicKeyInfo of the
+     * certificate that carries the AIC. It is required for DA version 2 —
+     * {@code DelegationAuthTbs.fromAic} cannot reconstruct the binding (the AIC
+     * carries only the DA, not the agent key), so the verifier rebuilds it the
+     * way the signer did ({@link #makeAgentKeyBinding}). A v2 AIC verified
+     * without the agent SPKI is refused.
+     *
+     * <p>Returns false on any failure (nil inputs, absent DA, unsupported
+     * version, signature mismatch). Never throws.
      */
-    public static boolean verifyAic(Aic aic, PublicKey principalKey) {
-        DelegationAuthorization da = aic.delegationAuthorization();
-        if (da == null || !da.isPresent() || principalKey == null) {
+    public static boolean verifyAic(Aic aic, PublicKey principalKey, byte[] agentKeySpkiDer) {
+        if (aic == null || principalKey == null) {
             return false;
         }
-        DelegationAuthTbs tbs = DelegationAuthTbs.fromAic(aic);
-        return verify(tbs, da, principalKey);
+        DelegationAuthorization da = aic.delegationAuthorization();
+        if (da == null || !da.isPresent() || da.signatureValue() == null || da.signatureValue().length == 0) {
+            return false;
+        }
+        boolean hasSpki = agentKeySpkiDer != null && agentKeySpkiDer.length > 0;
+        switch (aic.version()) {
+            case 0 -> {
+                if (hasSpki && verifyAicAtVersion(aic, principalKey, agentKeySpkiDer, DA_VERSION2)) {
+                    return true;
+                }
+                return verifyAicAtVersion(aic, principalKey, agentKeySpkiDer, DA_VERSION1);
+            }
+            case DA_VERSION1 -> {
+                return verifyAicAtVersion(aic, principalKey, agentKeySpkiDer, DA_VERSION1);
+            }
+            case DA_VERSION2 -> {
+                if (!hasSpki) {
+                    return false; // DA version 2 requires the agent certificate (SPKI binding).
+                }
+                return verifyAicAtVersion(aic, principalKey, agentKeySpkiDer, DA_VERSION2);
+            }
+            default -> {
+                return false; // must be 0, 1, or 2 (mirrors Go's version switch).
+            }
+        }
+    }
+
+    private static boolean verifyAicAtVersion(Aic aic, PublicKey principalKey,
+                                              byte[] agentKeySpkiDer, int version) {
+        try {
+            DelegationAuthTbs base = DelegationAuthTbs.fromAic(aic);
+            DelegationAuthTbs tbs = base;
+            if (version == DA_VERSION2) {
+                // Rebuild the binding the signer appended: the AIC carries the
+                // DA, not the agent key, so the binding is recomputed from the
+                // certificate's SPKI — MakeAgentKeyBinding(agentSPKI), SHA-256.
+                tbs = new DelegationAuthTbs(DA_VERSION2, base.agentId, base.principalUid,
+                        base.reason, base.capabilities, base.delegationMode,
+                        base.authorizationConstraints, base.requestedLifetime,
+                        base.timestamp, base.nonce, makeAgentKeyBinding(agentKeySpkiDer));
+            }
+            return verify(tbs, aic.delegationAuthorization(), principalKey);
+        } catch (AicException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * Verify the DA carried by an AIC, reconstructing the TBS from the AIC.
+     * Returns false when the AIC has no present DA or the signature does not
+     * verify. With no agent SPKI this is the DA version 1 path: a version 2
+     * AIC (which is bound to the agent key) is refused, since the binding
+     * cannot be reconstructed here.
+     */
+    public static boolean verifyAic(Aic aic, PublicKey principalKey) {
+        return verifyAic(aic, principalKey, null);
     }
 }

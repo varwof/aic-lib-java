@@ -107,8 +107,10 @@ Signature algorithms (see `SigAlgorithms`):
 | `sha256WithRSAEncryption` etc. | `SHA256withRSA` etc. | RSA PKCS#1 |
 | `RSASSA-PSS` | `SHA256withRSAandMGF1` | salt len = digest |
 | `Ed25519` | `Ed25519` | raw |
+| `id-ml-dsa-44/65/87` | `ML-DSA-44/65/87` | raw; AlgorithmIdentifier parameters absent |
+| Composite ML-DSA OIDs (RFC 10073) | e.g. `MLDSA65-ECDSA-P256-SHA512` | raw; both component signatures verified |
 
-Unsupported OIDs → `AicException`.
+ML-DSA and Composite ML-DSA use BouncyCastle 1.87. Unsupported OIDs → `AicException`.
 
 ## Certificates
 

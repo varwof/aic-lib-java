@@ -69,7 +69,7 @@ public record Capability(String schemeId, String capabilityId, byte[] parameters
 
     public static Capability parse(byte[] derBytes) {
         try {
-            return decode(org.bouncycastle.asn1.ASN1Primitive.fromByteArray(derBytes));
+            if (derBytes.length > 10*1024*1024) throw new AicException("DER: too large"); return decode(org.bouncycastle.asn1.ASN1Primitive.fromByteArray(derBytes));
         } catch (java.io.IOException ex) {
             throw new AicException("Capability: bad DER", ex);
         }

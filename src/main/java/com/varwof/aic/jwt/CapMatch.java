@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.varwof.aic.AicException;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Capability matching for AIC-JWT (draft-wei-aic-jwt Sections 6.2 and 6.3).
@@ -80,34 +82,41 @@ public final class CapMatch {
     }
 
     static boolean matchTokens(List<String> p, List<String> t) {
+        return matchTokensMemo(p, t, new HashMap<>());
+    }
+
+    private static boolean matchTokensMemo(List<String> p, List<String> t, Map<Long, Boolean> memo) {
         if (p.isEmpty()) {
             return t.isEmpty();
         }
+        long key = ((long) p.size() << 32) | (t.size() & 0xffffffffL);
+        Boolean cached = memo.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        boolean result;
         String head = p.get(0);
         if (head.equals("**")) {
-            if (t.isEmpty()) {
-                return false;
-            }
-            for (int i = 1; i <= t.size(); i++) {
-                if (matchTokens(p.subList(1, p.size()), t.subList(i, t.size()))) {
-                    return true;
+            result = false;
+            if (!t.isEmpty()) {
+                for (int i = 1; i <= t.size(); i++) {
+                    if (matchTokensMemo(p.subList(1, p.size()), t.subList(i, t.size()), memo)) {
+                        result = true;
+                        break;
+                    }
                 }
             }
-            return false;
+        } else if (head.equals("*")) {
+            result = !t.isEmpty() && !t.get(0).equals("/") && !t.get(0).equals(":")
+                    && matchTokensMemo(p.subList(1, p.size()), t.subList(1, t.size()), memo);
+        } else if (t.isEmpty()) {
+            result = false;
+        } else {
+            result = matchToken(head, t.get(0))
+                    && matchTokensMemo(p.subList(1, p.size()), t.subList(1, t.size()), memo);
         }
-        if (head.equals("*")) {
-            if (t.isEmpty() || t.get(0).equals("/") || t.get(0).equals(":")) {
-                return false;
-            }
-            return matchTokens(p.subList(1, p.size()), t.subList(1, t.size()));
-        }
-        if (t.isEmpty()) {
-            return false;
-        }
-        if (!matchToken(head, t.get(0))) {
-            return false;
-        }
-        return matchTokens(p.subList(1, p.size()), t.subList(1, t.size()));
+        memo.put(key, result);
+        return result;
     }
 
     /**

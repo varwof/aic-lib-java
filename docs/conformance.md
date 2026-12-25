@@ -2,7 +2,7 @@
 
 AIC is a cross-language protocol. The Java SDK is a faithful port of the Go
 reference and is kept byte-compatible with it. Consistency is enforced by
-three test classes:
+AIC vector tests, CLC corpus/differential-fuzz tests, and the Go/JWK interop tests below:
 
 ## DER vectors (`DerVectorsTest`)
 
@@ -24,13 +24,23 @@ implementation** through the full 11-step pipeline. This proves the Java
 validator accepts Go-signed artifacts end-to-end: signature encoding, SPKI
 key-binding hashes and JWK thumbprints all match.
 
+## Certificate/JWKS export (`CertJwkTest`)
+
+`CertJwkTest` converts EC, RSA and Ed25519 certificates to JWKs and JWKS. The
+`kid` is the base64url SPKI SHA-256 used by AIC-JWT key binding, `x5c` carries
+the certificate DER, and `x5t` is its SHA-256 thumbprint. RSA integers are
+unsigned-minimal, duplicate keys are removed by `kid`, and the JOSE algorithm
+selection covers ES256/ES384/ES512, RS256/PS256 and EdDSA.
+
 ## Related implementations
 
 | Language | Repository |
 |----------|-----------|
-| Go (reference) | [`varwof/types`](../../types) / [`varwof/types/aicjwt`](../../types/aicjwt) |
-| C (OpenSSL) | [`varwof/openaic`](../../openaic) |
-| C# | [`varwof/aic-lib-dotnet`](../../aic-lib-dotnet) |
+| Go (reference) | [`varwof/types`](https://github.com/varwof/types) / [`varwof/types/aicjwt`](https://github.com/varwof/types/tree/main/aicjwt) |
+| TypeScript | [`varwof/aic-jwt`](https://github.com/varwof/aic-jwt) |
+| C (OpenSSL) | [`varwof/openaic`](https://github.com/varwof/openaic) |
+| Java | [`varwof/aic-lib-java`](https://github.com/varwof/aic-lib-java) |
+| C# | [`varwof/aic-lib-dotnet`](https://github.com/varwof/aic-lib-dotnet) |
 
 ## Porting checklist (used for the C# port)
 
@@ -57,4 +67,5 @@ concrete algorithm key factory (e.g. `KeyFactory.getInstance("EC")`) with the
 `X509EncodedKeySpec` — the spec carries the SubjectPublicKeyInfo and the
 factory derives the algorithm from it.
 
-Verified on: JDK 17.0.18, JDK 21.0.12 (69/69 tests green).
+Verified on: JDK 17.0.18, JDK 21.0.12 (all tests green; the current count and
+command are in [README.md](../README.md#status)).
