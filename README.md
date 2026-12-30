@@ -17,7 +17,7 @@ cross-language vector source.
 
 ## Status
 
-- **164/164 tests green** under `mvn test` (AIC DER/JWS/JWT/PQC/Composite + CLC conformance/differential tests).
+- **165/165 tests green** under `mvn test` (AIC DER/JWS/JWT/PQC/Composite/protocol + CLC conformance/differential tests).
 - Requires JDK 17+.
 - BouncyCastle 1.87 for ML-DSA and Composite ML-DSA support.
 
